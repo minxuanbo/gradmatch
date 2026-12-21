@@ -2,7 +2,7 @@
 
 GradMatch 是面向高校院系的毕业设计选题平台，基于 .NET 10、ASP.NET Core MVC 和 SQL Server 构建。学生按兴趣填报志愿，教师根据申请材料和课题名额决定录取，教务人员可以导出尚未匹配到课题的学生名单，逐一跟进。
 
-[本地部署](doc/deployment.md) · [使用指南](doc/usage.md) · [系统设计](doc/毕设报名管理系统_完整设计方案.md) · [测试与验证](doc/deployment.md#验证)
+[文档首页](doc/README.md) · [本地部署](doc/deployment.md) · [使用指南](doc/usage.md) · [系统设计](doc/design.md) · [业务回归用例](doc/testing.md)
 
 ## 一轮双选如何进行
 

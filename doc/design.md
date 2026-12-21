@@ -1,36 +1,28 @@
-# 毕设报名管理系统 · 完整设计方案
+# GradMatch 系统设计
 
-> 志愿数按实际可报上限执行。退出和更正解除当前归属，符合条件的关联志愿恢复待审。新建本地演示库的初始密码为 `123456`，首次登录必须改为至少 8 个字符的密码。已有账号保持原密码。部署步骤和账号说明见[本地部署指南](deployment.md)。
+[文档首页](README.md) · [使用指南](usage.md) · [部署与测试](deployment.md) · [业务回归用例](testing.md)
 
-**.NET 平台技术期末大作业　｜　设计方案 v2.3　｜　2026-12-21**
+本文说明毕业设计双选中的权限、状态和数据约束。重点讨论谁能审核一份报名、多个志愿如何确定唯一归属、录取发生变更时哪些志愿可以恢复。
 
-> **交付状态**　本方案对应任务书 D4。原版验收中 V01–V22、X01–X11 已通过，性能实测使用本机 Release Web 和远端 `Graduation_Test`。N05 新用户试用与 N08 换机部署仍待实测。
+[业务规则](#rules) · [类图](#classes) · [状态机](#states) · [权限矩阵](#permissions) · [Chen E-R 图](#chen-er) · [数据库](#database) · [并发事务](#transactions) · [页面接口](#pages) · [界面规范](#ui)
 
-[业务规则](#rules) · [类图](#classes) · [状态机](#states) · [权限矩阵](#permissions) · [Chen E-R 图](#chen-er) · [数据库](#database) · [并发事务](#transactions) · [页面接口](#pages) · [界面规范](#ui) · [质量目标](#quality) · [验收用例](#tests) · [扩展范围](#extras) · [种子数据](#seeds) · [交付](#delivery)
+## 1　双选流程概览
 
-## 1　方案概览与范围
+每份志愿对应一条报名记录。审核通过后，这条记录同时确定学生的当前课题和占用的名额。系统在同一笔事务中关闭该生的其他待审志愿，并记录审核人和时间。主指导与已接受邀请的联合指导教师（下文简称联指）共用同一份报名名单。
 
-学院需要知道每名学生最终去了哪个课题，每个课题还剩多少名额，以及谁办理了审核、退出或异常更正。系统用**同一份报名记录**回答这些问题。一次审核通过会同时确定归属、关闭该生其他待审报名、改变课题余量。主指导和已接受邀请的联指从同一份名单办理业务。
+系统采用 ASP.NET Core MVC、Razor 和 SQL Server。Web 层验证会话和操作权限，数据库根据账号权限和师生关系限定数据范围。报名、录取、退出等写操作通过存储过程执行。项目分层和请求示例见[页面接口与数据流](#pages)。
 
-实现采用 **C#、.NET 10、ASP.NET Core MVC、Razor 视图、Cookie 会话和 SQL Server 2022**。一个 Web 应用连接一个数据库，服务器按数据库中的有效权限和课题关系筛选数据，数据库在事务内完成关键写入。实际解决方案包含 `Graduation.Domain`、`Graduation.Application`、`Graduation.Infrastructure`、`Graduation.Web`、`Graduation.Tests` 五个项目；`database/` 保存按序部署脚本，`third_party/` 保存许可证原文。
+### 1.1　如何查找一条业务规则
 
-|阅读目的|定位|
-|---|---|
-|确认题目口径和设计取舍|§1–2 业务规则，§12 选做与录音补充|
-|核对交付 D4|§3 类图，§4 状态机，§5 权限矩阵，§6 Chen E-R 图，§6–7 约束，§9 界面，§10 质量要求|
-|复现与查证|`README.md`、§6 数据字典，§7 事务，§8 分层与页面接口，§13 种子及部署|
-|核对设计与实现|§11 功能用例和验收证据，§14 技术要求与交付清单|
+从[规则表](#rules)中的 R 编号可以找到数据库对象、页面和[回归用例](testing.md#workflows)。例如，要排查同一学生被重复录取的风险，可从 R5 查到审核页 P10、[录取事务](#approval)和并发用例 [X02](testing.md#concurrency)。
 
-### 1.1　依据和编号
+K 表示具体的边界条件，P 表示页面，U 表示界面规范。V 和 X 分别表示功能用例和跨业务场景。
 
-- **官方必做**以《第一题 毕设报名管理系统1207.md》为准。R1–R9、功能表 22 个★项、T1–T6、交付 D1–D5 以及第十节纪律共同适用。§11.1 每行对应一项★功能。
-- **官方选做**共 10 项，完整列于 §12.1。管理员职责概述中的统计和异常处理按功能表分级。业务所需的撤回留痕、退出记录必须保存，独立的日志或记录查询台另计。
-- **录音补充**仅取《第一题_毕设报名管理系统1207_综合要求版.md》中带“【录音补充｜不冲突】”标记的六组内容，编号 S1–S6。独立验收，不能替代任何★项。
-- **编号消歧**。“功能 D1–D4”指审核与录取模块。“交付 D1–D5”指提交物。P 表示页面与操作，K 表示约束决策，V 表示功能用例，X 表示跨业务用例，N 表示质量判据，U 表示界面规范。
+<a id="example"></a>
 
-### 1.2　贯穿全篇的验收样例
+### 1.2　两名学生竞争最后一个名额
 
-假设课题甲只有 1 个名额，乙有 2 个。学生 S01 同时报甲、乙，S02 只报甲。T01 是甲的主指导，T02 接受邀请后成为甲的联指。下表中的变化都以数据库提交成功为准。
+假设批次采用即时公布模式，两个课题都在发布中且审核尚未截止。课题甲只有 1 个名额，乙有 2 个。学生 S01 同时报甲、乙，S02 只报甲。T01 是甲的主指导，T02 接受邀请后成为甲的联指。下表中的变化都以数据库提交成功为准。
 
 |时点|S01 → 甲|S01 → 乙|S02 → 甲|甲剩余|应在界面看见什么|
 |---|---|---|---|---:|---|
@@ -44,11 +36,11 @@
 
 ## 2　业务规则与约束定位
 
-### 2.1　R1–R9 追踪表
+### 2.1　业务规则与实现位置
 
-下表按最终实现的数据库对象、MVC 入口和验收用例定位。页面编号 P01–P23 见 §8.2。
+页面编号对应[路由清单](#routes)，用例编号对应[业务回归用例](testing.md)。
 
-|规则|业务判定与失败处理|权威数据及执行位置|页面|验收|
+|规则|判定条件与失败处理|数据库对象与实现位置|页面|回归用例|
 |---|---|---|---|---|
 |R1 批次|每学年唯一。批次开关和报名时间须同时允许提交；关闭报名不阻止审核|`Batch` 学年唯一键、`BatchWindowState`、`BatchSave`、`SubmitApplication`（020/050/091/098）|P05、P07|V06、V11、X01|
 |R2 发布|题名、简介、要求、正整数名额、至少一个面向专业齐全，发布人自动成为唯一主指导|`Topic`、`TopicMajor`、`PublishTopic`、`ChangeTopic`（030/075）|P06、P08|V07、V08|
@@ -60,20 +52,22 @@
 |R8 联合指导|一名非空主指导，可有多名已接受联指。本题查看、审核、退出同权；邀请、移除和移交仅主指导可发起|`Topic.LeadId`、`Invitation`、`SendInvitation`、`RespondInvite`、`LeaveJoint`、`RemoveJoint`、`TransferLead`（035/045/103/105/107）|P08、P10、P12–P14|V18–V20、V22、X08|
 |R9 教师边界|查询先限本人参与课题，操作从报名反查课题，写过程取得锁后再次复核，越界拒绝|`TopicScope`、`ReviewTarget`、`InvitationTopic`、`LeadTopic` 及各授权过程，§5.2|P06–P08、P10、P12–P14|V09、V14、X09、X10|
 
-### 2.2　需明确的业务口径
+### 2.2　边界条件
 
-|编号|采用的口径|理由与边界例子|
+|编号|规则|示例与限制|
 |---|---|---|
-|K01 志愿数|采用课堂示例的上限口径。L 为正整数，提交前本批次本人待审数 p 满足 `p < L` 时可新增|L=3 可同时报三题，第四题拒绝。L=1 可报一题。撤回后可报其他题，同一课题不能重复报名|
+|K01 志愿数|L 为正整数，提交前本批次本人待审数 p 满足 `p < L` 时可新增|L=3 可同时报三题，第四题拒绝。L=1 可报一题。撤回后可报其他题，同一课题不能重复报名|
 |K02 通过、退出和更正|按学生账号跨批次检查当前有效录取。退出或更正保留原通过时间并释放名额，同一事务调用 `RestoreInvalidatedWishes`|仅恢复 `TriggerId` 指向该录取、因他题录取失效、课题仍发布且审核未结束、结果未公布的志愿。学生可在开放期申请其他课题|
-|K03 计数|“已报名人数”取本题当前 `Pending` 与 `Approved` 之和。“已通过人数”仅取 `Approved`。剩余名额为名额减已通过人数。C4 可查全部历史状态|一人一题一行，无计数缓存表。`Exited` 和 `Corrected` 不计入当前名额，历史记录继续保留|
+|K03 计数|“已报名人数”取本题当前 `Pending` 与 `Approved` 之和。“已通过人数”仅取 `Approved`。剩余名额为名额减已通过人数。教师在报名名单中可查全部历史状态|一人一题一行，无计数缓存表。`Exited` 和 `Corrected` 不计入当前名额，历史记录继续保留|
 |K04 课题编辑、撤回与提前关闭|仅主指导可对已发布且当前通过数为零的课题编辑或撤回。撤回须记人、时间、原因，关闭待审报名和待响应邀请。提前关闭只设置 `ClosedAt/ClosedBy`，阻止新报名，不改 `State`，不批量处理已有待审|以当前录取人数判断，全部退出或更正后可再次编辑。编辑不更换批次或主指导，保留历次报名；撤回不物理删除|
-|K05 面向专业|采用专业字典多选，供展示、筛选和不匹配提醒。允许不匹配的学生提交|原文规定填写和筛选面向专业，未规定跨专业禁报，避免擅增资格门槛|
-|K06 时间|业务时间以数据库 UTC `SYSUTCDATETIME()` 为准，界面按北京时间 UTC+8 输入和显示，时间窗左闭右开 `[开始, 结束)`。开关仅管新报名，管理员配置审核起止|默认强制先报名后审核：始终要求 `ReviewStart >= RegEnd`（可相等衔接或留间隔），无绕过配置；历史冲突只提示并保留原值，调整前不得重新开放报名。撤回和退出不受报名/审核窗限制|
+|K05 面向专业|采用专业字典多选，供展示、筛选和不匹配提醒。允许不匹配的学生提交|跨专业时提示学生核对课题要求，专业不匹配不影响报名资格|
+|K06 时间|业务时间以数据库 UTC `SYSUTCDATETIME()` 为准，界面按北京时间 UTC+8 输入和显示，时间窗左闭右开 `[开始, 结束)`。开关仅管新报名，管理员配置审核起止|审核窗口须满足 `ReviewStart >= RegEnd`（可相等衔接或留间隔），无绕过配置；历史冲突只提示并保留原值，调整前不得重新开放报名。撤回和退出不受报名/审核窗限制|
 |K07 审核结果|不通过理由选填，未填显示“未填写理由”。默认 `Immediate` 批次通过后本人立即可见归属；`AfterReview` 批次须管理员公布结果。满额保留其他学生的待审记录|统一公布不改变审核事实和名额。未公布时学生可见虚拟状态 `Unpublished`，隐藏结果、理由和派生统计；提交新报名被拒|
 |K08 变更生效|管理端修改时段或开关只约束随后受理的操作。降低 L 时将待审和由当前录取暂时关闭的已发布课题志愿一并计入，超限则拒绝保存，并提示受影响人数|不追溯篡改已受理报名。审核期结束未处理记录仍为待审核，本人可撤回；管理员可调整审核截止时间|
 
 **关键区别**　撤回报名由学生发起，只适用于待审核。课题撤回由主指导办理。失效由系统触发。退出由指导教师办理，只适用于已通过。四种动作使用不同的入口、状态或原因。
+
+个人补报有独立的申请和审批状态。教务批准后才创建正式报名，详细流程见[个人补报](#late)。
 
 <a id="classes"></a>
 
@@ -148,7 +142,7 @@ classDiagram
   Account "1" -- "0..*" AuditLog : 操作者
 ```
 
-一个账号可有 0..* 个角色，一个角色可关联 0..* 个权限点；`Permission.Enabled` 与 `Role.Enabled` 同时为真时该授权才进入 `dbo.EffectivePermission`。学生资料用唯一学号标识申请人，教师资料用唯一工号标识可被邀请者，二者均可选且仅说明业务主体，不直接授予权限。`AuditLog` 仅记录最终实现已接入的关键动作，不是所有写操作的通用审计替代品。
+一个账号可有 `0..*` 个角色，一个角色可关联 `0..*` 个权限点；`Permission.Enabled` 与 `Role.Enabled` 同时为真时该授权才进入 `dbo.EffectivePermission`。学生资料用唯一学号标识申请人，教师资料用唯一工号标识可被邀请者，二者均可选且仅说明业务主体，不直接授予权限。`AuditLog` 记录已接入的关键动作，覆盖范围见各写入过程。
 
 ### 3.2　批次、课题、邀请与报名
 
@@ -229,6 +223,15 @@ classDiagram
     +long TopicId
     +datetime CreatedAt
   }
+  class LateRequest {
+    +long Id
+    +string Reason
+    +string Statement
+    +datetime Deadline
+    +string Decision
+    +datetime DecidedAt
+    +string Feedback
+  }
   class AdmissionCorrection {
     +long Id
     +long ApplicationId
@@ -265,6 +268,11 @@ classDiagram
   Account "0..1" -- "0..*" Application : 异常更正
   Application "1" -- "0..1" AdmissionCorrection : 至多一次更正
   Application "0..1" -- "0..*" Application : 触发失效
+  Student "1" -- "0..*" LateRequest : 申请补报
+  Batch "1" -- "0..*" LateRequest : 所属批次
+  Topic "1" -- "0..*" LateRequest : 补报目标
+  Account "0..1" -- "0..*" LateRequest : 教务审批
+  LateRequest "0..1" -- "0..1" Application : 批准后生成
   Student "1" -- "0..*" Favorite : 收藏
   Topic "1" -- "0..*" Favorite : 被收藏
 ```
@@ -273,7 +281,7 @@ classDiagram
 
 <a id="states"></a>
 
-## 4　完整状态机
+## 4　业务状态与转换
 
 ### 4.1　报名状态与动作
 
@@ -286,7 +294,7 @@ stateDiagram-v2
   state "已通过" as Approved
   state "已退出" as Exited
   state "已更正" as Corrected
-  [*] --> Pending : 学生提交成功
+  [*] --> Pending : 学生报名或教务批准补报
   Pending --> Withdrawn : 本人撤回
   Pending --> Rejected : 指导教师不通过
   Pending --> Approved : 指导教师通过
@@ -304,13 +312,14 @@ stateDiagram-v2
 |起点 → 终点|触发和守卫|同一事务必须写入或保留|
 |---|---|---|
 |无 → 待审核|本人符合 R1、R3、R5、R7，课题已发布且未提前关闭；所选结果发布模式允许继续报名|学生、课题、陈述、提交时间、可选 PDF 键。失败不产生记录|
+|无 → 待审核（补报）|教务批准有效补报，复核学生资格、课题余量及审核期限|新建报名并关联补报申请，漏报原因仅保存在申请中，见 §4.5|
 |待审核 → 已撤回|报名本人，任何时段|撤回时间，学生身份取原记录，保留陈述|
 |待审核 → 不通过|本题指导教师、审核期内、课题已发布|审核人、审核时间、可选理由。不消耗名额|
 |待审核 → 已通过|同上，另需该生无有效录取且仍有名额|审核人、审核时间、首次通过时间，同时执行下面的 R5 联动|
 |待审核 → 失效|同一学生其他课题通过，跨批次查找|关闭时间、原因码 `OTHER_ACCEPTED`、固定文案“已被其他课题录取”、触发报名内部编号|
 |待审核 → 失效|主指导成功撤回本课题|关闭时间、原因码 `TOPIC_WITHDRAWN`、文案“课题已撤回”。办理人从课题撤回记录追溯|
 |失效 → 待审核|仅限此次录取联动失效且课题仍发布、审核未结束、结果未公布|清空关闭字段及触发编号，保留原陈述、附件和报名时间|
-|已通过 → 已退出|本题指导教师，已完成线下确认，二次确认且理由非空|保留审核人和通过时间，追加退出办理人、退出时间和理由。当前名额随状态释放|
+|已通过 → 已退出|本题指导教师，已完成线下确认，二次确认且理由非空|保留审核人和通过时间，追加退出办理人、退出时间和理由。释放名额并恢复符合条件的关联志愿|
 |已通过 → 已更正|持有 `admission.correct` 的管理员，二次确认且理由非空|保留审核人、审核时间和首次通过时间，追加更正人、更正时间、理由，并写入唯一 `AdmissionCorrection`。当前名额释放，恢复符合条件的关联志愿|
 
 终点符号表示该记录无法继续操作，数据仍留存。**表外转换全部拒绝**。关闭报名、到达截止点、课题满额均不批量修改待审状态；提前关闭只阻止新报名，已有待审仍可审核。重复提交、过期页面、抢占失败不能产生第二条记录或第二次释放。`Corrected` 与 `Exited` 是不同业务动作，学生端都没有办理入口；退出和更正都不会自动录取候补。
@@ -327,7 +336,7 @@ stateDiagram-v2
 |审核窗口|早于审核开始 → 未开始，窗口中 → 可审核，到达审核结束 → 已结束|调整时段或时间推进。先报名后审核默认强制，两窗须顺序衔接，可相接或留间隔|
 |课题存续|发布即 `Published`。主指导在当前录取为零时可编辑并保持已发布，或撤回到 `Withdrawn` 终态；提前关闭写入 `ClosedAt/ClosedBy` 但仍保持 `Published`|发布、编辑、撤回、提前关闭。无草稿和重新发布旧记录的入口；提前关闭不撤销课题|
 |展示状态|依次判定已撤回、提前停止受理、已满、批次未开放或已关闭或已截止、可报名。详情同时列出时间和余量|最后一个名额被录取即已满。退出或更正后重算。`ClosedAt` 只阻止新报名，原待审仍可审核|
-|学生归属|无当前归属 → 审核通过后有归属 → 教师办理退出或管理员更正后无当前归属；退出后可报名其他开放课题|G1 只查本人当前有效归属并显示退出/更正历史提示，历史在 C3。未匹配、已退出和已更正使用不同提示|
+|学生归属|无当前归属 → 审核通过后有归属 → 教师办理退出或管理员更正后无当前归属；退出后可报名其他开放课题|「我的毕设」只查本人当前有效归属并显示退出/更正历史提示，历史记录见「我的报名」。未匹配、已退出和已更正使用不同提示|
 
 个人能否提交还须叠加 §2 的志愿、重复和有效录取校验，以及未公布结果批次的禁报规则。“可报名”描述课题对外状态，个人不可操作时显示具体原因。
 
@@ -357,13 +366,13 @@ stateDiagram-v2
 
 ### 4.4　账号和会话
 
-新建账号默认要求首次改密。匿名用户凭正确密码登录后建立 `__Host-Graduation` Cookie 会话，Cookie 设置 `Secure`、`HttpOnly`、`SameSite=Lax`，30 分钟滑动过期。登出、超时、账号停用、改密或重置密码递增 `SessionVersion`，使既有会话失效。停用保留历史关联。角色或权限点停用后不再提供权限，改权后下一个受保护请求重新求 `dbo.EffectivePermission` 并集；停用或授权变化不更改报名状态、主指导字段和历史办理人。
+新建账号默认要求首次改密。匿名用户凭正确密码登录后建立 `__Host-Graduation` Cookie 会话，Cookie 设置 `Secure`、`HttpOnly`、`SameSite=Lax`，30 分钟滑动过期。票据超时后需要重新登录。登出、账号停用、改密或重置密码递增 `SessionVersion`，使既有会话失效。停用保留历史关联。角色或权限点停用后不再提供权限，改权后下一个受保护请求重新计算 `dbo.EffectivePermission` 并集；停用或授权变化不更改报名状态、主指导字段和历史办理人。
 
-<a id="permissions"></a>
+<a id="late"></a>
 
 ### 4.5　个人补报与正常报名的衔接
 
-学生因特殊情况错过整轮报名时，教务可以单独受理，无需为一人重开整个批次。普通提交仍由 `SubmitApplication` 严格校验时间。
+学生错过整轮报名时，教务可以单独受理，无需重开整个批次。普通提交仍由 `SubmitApplication` 校验时间。补报申请存放在 `LateRequest` 中，只有批准后才会产生 `Application` 记录。待审批和已过期的申请均没有审批决定，查询时根据截止时间和公布状态区分两者。
 
 |阶段|规则与处理|
 |---|---|
@@ -375,49 +384,51 @@ stateDiagram-v2
 
 `LateRequestsController → ILateRequestStore → SqlLateRequestStore` 调用 [108 脚本](../database/108-late-applications.sql)里的 `LateRead`、`LateSubmit`、`LateDecide`。教务批准时调用 `LateEligibility` 核对真实余量。统一公布前，学生端不根据隐藏的录取结果筛掉课题，避免从补报入口推知录取情况。审批和正常审核共用事务写锁，旧表单冲突返回 409。审计日志使用 `late.submit`、`late.accept`、`late.decline`，不记录补报原因正文。
 
+<a id="permissions"></a>
+
 ## 5　认证、RBAC0 与数据边界
 
 ### 5.1　初始角色—权限矩阵
 
-基线种子包含 26 个权限点，扩展脚本首次引导再增加 8 个权限点，当前数据库共 **34 个权限点**。每个反引号中的权限码独立落库，同格列出表示初始分配相同。`✓` 表示初始授予，`—` 表示不授予，其他文字指持有权限后仍需满足的资源条件。权限码绑定业务动作，角色名称仅用于展示。未授予的动作默认拒绝。
+初始脚本创建 26 个权限点，后续迁移增加 8 个。新建数据库共 **34 个权限点**。每个反引号中的权限码独立落库，同格列出表示初始分配相同。`✓` 表示初始授予，`—` 表示不授予，其他文字指持有权限后仍需满足的资源条件。权限码绑定业务动作，访问控制按权限码和资源关系判定。未授予的动作默认拒绝。
 
 |权限码|学生|教师|管理员|功能及作用域|
 |---|:---:|:---:|:---:|---|
-|`account.self`|本人|本人|本人|A1 改密。登录允许匿名，已登录者始终可登出|
-|`user.read`、`user.create`、`user.disable`、`user.enable`、`user.reset`|—|—|✓|A2 用户检索、新建、停用、恢复启用、重置|
-|`role.manage`|—|—|✓|A3 角色列表、新增、改名、启停|
-|`role.grant`|—|—|✓|A5 查看可选权限点并保存角色权限集合|
-|`user.grant`|—|—|✓|A6 查看角色选项并保存用户角色集合。批量导入还需 `user.create`|
-|`batch.manage`|—|—|✓|B1 管理批次、志愿、两个时段和空批次删除|
-|`topic.publish`|—|本人任主指导|—|B2 有教师资料|
-|`topic.edit`、`topic.withdraw`|—|主指导|—|B3 必须当前无录取；撤回会联动关闭待审和待响应邀请|
-|`topic.catalog`|✓|—|✓|B4、B5 课题公开字段及聚合数据，不含名单|
-|`topic.participating`|—|本题|—|B4、B5 仅自己主导或已接受联指的课题|
-|`application.submit`、`application.withdraw`、`application.mine`|本人|—|—|C1、C2、C3 必须有学生资料|
-|`roster.read`|—|本题|—|C4 本题报名全状态及学生资料|
-|`review.approve`、`review.reject`|—|本题|—|功能 D1、D2，F5 复用|
-|`exit.record`|—|本题|—|E1，F5 复用|
-|`invite.send`|—|主指导|—|F1 含该课题的教师候选检索|
-|`invite.respond`|—|被邀人|—|F2 本人邀请收件与响应|
-|`result.mine`|本人|—|—|G1 自己当前归属|
-|`result.advisees`|—|本题|—|G2 按课题标识主指导或联指|
+|`account.self`|本人|本人|本人|改密。登录允许匿名，已登录者始终可登出|
+|`user.read`、`user.create`、`user.disable`、`user.enable`、`user.reset`|—|—|✓|用户检索、新建、停用、恢复启用、重置|
+|`role.manage`|—|—|✓|角色列表、新增、改名、启停|
+|`role.grant`|—|—|✓|查看可选权限点并保存角色权限集合|
+|`user.grant`|—|—|✓|查看角色选项并保存用户角色集合。批量导入还需 `user.create`|
+|`batch.manage`|—|—|✓|管理批次、志愿、两个时段和空批次删除|
+|`topic.publish`|—|本人任主指导|—|有教师资料|
+|`topic.edit`、`topic.withdraw`|—|主指导|—|必须当前无录取；撤回会联动关闭待审和待响应邀请|
+|`topic.catalog`|✓|—|✓|课题公开字段及聚合数据，不含名单|
+|`topic.participating`|—|本题|—|仅自己主导或已接受联指的课题|
+|`application.submit`、`application.withdraw`、`application.mine`|本人|—|—|必须有学生资料|
+|`roster.read`|—|本题|—|本题报名全状态及学生资料|
+|`review.approve`、`review.reject`|—|本题|—|主指导和已接受邀请的联指均可审核本题的待审报名|
+|`exit.record`|—|本题|—|主指导和已接受邀请的联指均可办理已录取学生的退出|
+|`invite.send`|—|主指导|—|含该课题的教师候选检索|
+|`invite.respond`|—|被邀人|—|本人邀请收件与响应|
+|`result.mine`|本人|—|—|自己当前归属|
+|`result.advisees`|—|本题|—|按课题标识主指导或联指|
 
-扩展权限点均由对应迁移脚本在首次不存在时引导，重复部署不会撤销后续人工撤权、改名或停用：
+下列权限在首次执行对应迁移时分配。管理员后续可以调整角色授权。
 
 |权限码|初始角色|功能及实际边界|
 |---|---|---|
-|`permission.manage`|管理员|A4 `/permissions` 维护权限点说明、启停与版本；停用最后一个可用维护入口会被 `PermissionSave` 拒绝|
-|`favorite.manage`|学生|S5 收藏已发布课题、取消收藏、查看本人清单；重复收藏幂等，不占志愿|
-|`admission.correct`|管理员|D3 `/admissions` 对当前 `Approved` 作留痕更正；不能操作教师退出或学生撤回|
-|`audit.read`|管理员|A7 `/audit-log` 按操作者、时间、动作和对象查询已接入日志|
-|`exit.read`|管理员|E2 `/exit-history` 只读检索退出办理人、时间、课题和理由|
-|`result.publish`|管理员|D4 `/results` 设置 `Immediate/AfterReview` 并公布结果；仅审核结束且未公布的 `AfterReview` 批次可公布|
-|`statistics.read`|管理员|G3/G4 `/statistics` 查看四项统计与未匹配名单，并从 `/statistics/export` 导出 XLSX|
+|`permission.manage`|管理员|`/permissions` 维护权限点说明、启停与版本；停用最后一个可用维护入口会被 `PermissionSave` 拒绝|
+|`favorite.manage`|学生|收藏已发布课题、取消收藏、查看本人清单；重复收藏幂等，不占志愿|
+|`admission.correct`|管理员|`/admissions` 对当前 `Approved` 作留痕更正；不能操作教师退出或学生撤回|
+|`audit.read`|管理员|`/audit-log` 按操作者、时间、动作和对象查询已接入日志|
+|`exit.read`|管理员|`/exit-history` 只读检索退出办理人、时间、课题和理由|
+|`result.publish`|管理员|`/results` 设置 `Immediate/AfterReview` 并公布结果；仅审核结束且未公布的 `AfterReview` 批次可公布|
+|`statistics.read`|管理员|`/statistics` 查看四项统计与未匹配名单，并从 `/statistics/export` 导出 XLSX|
 |`late.review`|管理员|个人补报审批。仅教务审批人可查看全体申请与漏报原因，不得审批本人申请。学生凭 `application.submit` 提交并查询本人记录。|
 
 - **授权链**为 `Account → UserRole → Role → RolePermission → Permission`。角色无继承、互斥或层级，也没有用户直接授权捷径。`Permission.Enabled` 与 `Role.Enabled` 同时为真时授权才进入 `dbo.EffectivePermission`；`Permission` 另有 `RV` 防止并发覆盖。
 - `PermissionHandler` 每次受保护请求按会话账号编号查询启用账号、`MustChangePassword = 0`、会话版本与 `dbo.EffectivePermission`，不信任 Cookie 中缓存的角色或权限清单。新增“批次助理”并授予 `account.self`、`batch.manage` 后即可访问批次页，撤权随下一次请求生效，无需改代码、重编译或重启。
-- 主指导专属操作再比对 `Topic.LeadId`。F5 使用与主指导相同的 C4、D1、D2、E1 操作。管理员没有跨课题审核特权。即使账号兼有教师与学生资料，服务端仍禁止其办理本人退出。`PermissionSave` 在停用权限时检查 `role.grant` 与 `permission.manage` 可用入口，`RoleSave`、`SaveRolePermissions`、`SaveUserRoles` 也调用 `RoleEnsureGrantAccess` 防止误关最后一个授权维护入口。
+- 主指导专属操作再比对 `Topic.LeadId`。已接受邀请的联指与主指导均可查看报名名单、审核报名和办理退出。管理员没有跨课题审核特权。即使账号兼有教师与学生资料，服务端仍禁止其办理本人退出。`PermissionSave` 在停用权限时检查 `role.grant` 与 `permission.manage` 可用入口，`RoleSave`、`SaveRolePermissions`、`SaveUserRoles` 也调用 `RoleEnsureGrantAccess` 防止误关最后一个授权维护入口。
 
 ### 5.2　服务端逐次执行的资源规则
 
@@ -440,7 +451,7 @@ stateDiagram-v2
 2. 使用 ASP.NET Core Identity 的 `PasswordHasher<Account>` 生成随机盐哈希并按其格式验证。正式密码至少 8 个字符，最多 128 个字符。页面建议组合字母与数字，服务端核对旧密码、两次新密码及新旧密码差异。新初始化的本机 Demo 种子账号使用六位临时密码，校验时必须匹配账号散列且处于强制改密状态。首次登录只能改密或登出。单个新建、批量导入及重置密码均为每人生成独立的随机临时密码。单个操作仅在成功页展示，批量操作仅在本次成功页提供密码表下载。密码、完整票据和连接串不落日志。凭据错误统一提示“账号或密码不正确”，触发限流时提示稍后重试；限流只统计失败：账号连续失败 5 次或同一规范化来源地址失败 30 次后，五分钟窗口内阻断，成功登录不消耗失败额度并清除该账号连续失败，账号键去首尾空白且不区分大小写。
 3. 全局启用 `AutoValidateAntiforgeryToken`，所有变更用 POST，登录和登出也适用；GET 无副作用。表单字段白名单绑定，Razor 默认编码用户文本，禁止将陈述直接输出为 HTML。数据库调用传类型化参数，排序键限定白名单，检索文本按字面处理通配符。PDF 附件可空，校验 PDF 文件头、长度上限与内容类型，使用随机键保存在静态目录外，失败时清理暂存文件。XLSX 由共享框架生成，使用 OOXML `inlineStr` 文本单元格。
 4. 用户、角色和权限点停用保留关联历史。保存角色或权限前检查仍有可用授权维护入口，避免最后一个 `role.grant` 或 `permission.manage` 被误关；权限停用还受 RV 乐观并发保护。停用主指导前显示所涉课题，历史记录与主指导外键不清空。授权维护者可通过恢复启用处理误停。
-5. 全局响应设置 `Cache-Control: no-store`，错误页不显示堆栈或 SQL 文本。Web 进程使用仅能执行指定过程的数据库身份；建库和演示查库另用相应权限账号。连接凭据只由环境变量或本机受限文件提供，仓库只保存无密占位结构。
+5. 全局响应设置 `Cache-Control: no-store`，错误页不显示堆栈或 SQL 文本。Web 进程使用仅能执行指定过程的数据库身份；建库和维护另用相应权限账号。连接凭据只由环境变量或本机受限文件提供，仓库只保存无密占位结构。
 
 <a id="database"></a>
 
@@ -523,7 +534,7 @@ stateDiagram-v2
 |Exited|完整保留 Approved 的三列，另填 ExitedBy → Teacher.UserId、ExitedAt 时间、ExitReason 文本(500)|退出时间不早于通过时间，理由去空白后非空；更正列为空|
 |Corrected|完整保留 Approved 的三列，另填 CorrectedBy → Account、CorrectedAt 时间、CorrectionReason 文本(500)|更正时间不早于通过时间，理由去空白后非空；退出列为空；同时存在唯一 `AdmissionCorrection` 行，保存 OriginalState、OriginalApprovedAt、更正人和原因|
 
-写过程检查触发报名与目标报名同一学生、不同课题。退出或更正后 `TriggerId` 仍指向原录取记录。事件时间不早于提交时间。表内字段一致性靠检查约束，跨行关系、旧值到新值的转换、历史列不可擦除、`AdmissionCorrection` 与 `Application` 同步写入由唯一写入过程负责。
+写入时，触发录取与失效志愿必须属于同一名学生的不同课题。退出或更正时，[RestoreInvalidatedWishes](../database/070-record-exit.sql#L3) 通过 `TriggerId` 找到本次录取导致的失效志愿。恢复为 `Pending` 的记录会清空 `TriggerId`、`ClosedAt`、`CloseCode` 和 `CloseReason`。未满足恢复条件的记录继续保留失效原因及关联编号。原录取记录保留审核人和通过时间。
 
 ### 6.3　索引与查询口径
 
@@ -531,11 +542,12 @@ stateDiagram-v2
 |---|---|---|
 |UX_Application_CurrentApproval|对 `StudentId` 建唯一非聚集筛选索引，条件 `State = 'Approved'`|同一学生不能同时拥有两条有效录取。退出或更正保留原通过时间|
 |UQ_App_StudentTopic|`(StudentId, TopicId)` 唯一约束|同生同题跨全部历史状态仅一行|
+|UQ_Late_StudentBatch|`(StudentId, BatchId)` 唯一约束|每名学生在同一批次最多申请一次个人补报，驳回后仍保留原记录|
 |UX_Invitation_Live|对 `(TopicId, InviteeId)` 建唯一筛选索引，条件 `State IN ('Waiting','Accepted')`|同题同人至多一条有效邀请或联指关系；Declined、Cancelled、Ended 允许另邀|
 |UQ_AdmissionCorrection_Application|`ApplicationId` 唯一约束|同一报名至多一条异常更正记录|
-|IX_App_TopicState|`(TopicId, State, SubmittedAt, Id)`，包含 StudentId|C4 分页、计数与满额判断|
+|IX_App_TopicState|`(TopicId, State, SubmittedAt, Id)`，包含 StudentId|报名名单分页、计数与满额判断|
 |IX_App_StudentState|`(StudentId, State, TopicId)`，包含 SubmittedAt|个人列表、联查批次算志愿、R5 全部待审更新|
-|IX_Topic_Batch、IX_Topic_Lead|`(BatchId, State, Id)` 和 `(LeadId, State, Id)`|B4 批次筛选及主指导范围|
+|IX_Topic_Batch、IX_Topic_Lead|`(BatchId, State, Id)` 和 `(LeadId, State, Id)`|课题目录的批次筛选及主指导范围|
 |IX_Invitation_Inbox|`(InviteeId, State, TopicId)`|邀请收件与联指范围|
 |IX_Favorite_StudentCreated、IX_LeadTransferHistory_Topic|`(StudentId, CreatedAt DESC, TopicId DESC)` 与 `(TopicId, TransferredAt DESC, Id DESC)`|个人收藏与主指导移交历史|
 |IX_AuditLog_OccurredAt、IX_AuditLog_Object|`(OccurredAt DESC, Id DESC)` 与 `(ObjectType, ObjectId, OccurredAt DESC, Id DESC)`|操作日志按时间和对象检索|
@@ -550,7 +562,7 @@ stateDiagram-v2
 
 ### 7.1　统一写入协议
 
-按单学院课程项目规模，所有关键**变更**经指定存储过程进入同一数据库的短事务。所有业务写过程先获取同一个事务级应用锁，再读取决定成败的数据。这个选择使报名、审核、退出、更正、结果公布、改额、批次调整和撤权按确定顺序生效。代价是写请求排队，§10 记录实测延迟。读取页面、密码哈希计算、表单确认均不占用这把锁。
+所有关键**变更**经指定存储过程进入同一数据库的短事务。所有业务写过程先获取同一个事务级应用锁，再读取决定成败的数据。这个选择使报名、审核、退出、更正、结果公布、改额、批次调整和撤权按确定顺序生效。代价是写请求排队，历史数据见[性能与可靠性](testing.md#quality)。读取页面、密码哈希计算、表单确认均不占用这把锁。
 
 1. MVC 先验证身份、权限与输入。数据库过程启用 `XACT_ABORT`，按 `READ COMMITTED` 开启事务。在任何业务表访问前调用 `sys.sp_getapplock`，资源名固定 `Graduation.Write.v1`，模式 `Exclusive`，所有者 `Transaction`，数据库主体统一，超时 3000 ms。
 2. 只在返回码非负时继续。负值、死锁、异常或任一前置条件失败均显式回滚仍存在的事务，不带锁失败后继续写。取锁后复核账号启用、安全版本、权限码、对象关系和所需 RV，再取本次数据库时刻。窗口以此时刻判定，排队跨过截止点的请求拒绝。
@@ -558,23 +570,36 @@ stateDiagram-v2
 4. Web 数据库账号仅有对外过程的执行权，无基表增删改权，不能自行重置锁名或修改状态。应用锁需要所有写入路径共同遵守，种子与维护脚本仅在隔离的空库或停止服务后使用。复合读取过程在同一一致性快照中完成，建库开启快照隔离，读取过程显式使用 `SNAPSHOT`；简单登录读取不占写锁。写过程只在取得锁后读取业务数据，不能复用页面读取时的旧快照。
 5. 无权限映射为 403，输入或确认无效为 400，业务冲突映射为 409，锁超时、死锁或数据库不可用映射为 503 并提示刷新。若连接在提交时中断，先按本人课题或报名编号重新查询，再决定是否重试。禁止自动重放“通过”“退出”“更正”等命令。
 
-### 7.2　R5 的事务边界
+<a id="approval"></a>
+
+### 7.2　录取与志愿恢复
+
+教师只有同时拥有审核权限和当前课题的指导关系，才能录取学生。下表列出两类最容易发生冲突的操作。
+
+|并发场景|第一笔事务提交后|另一笔请求的处理|
+|---|---|---|
+|两名教师同时录取同一名学生|一份报名通过，其余待审志愿失效|重新核对报名状态和版本，拒绝重复录取|
+|两名教师为不同学生分配最后一个名额|一名学生录取，剩余名额为零|拒绝超额录取，另一名学生的报名仍为待审|
+
+遇到过期表单或名额冲突时，页面返回 HTTP 409。刷新报名名单后再决定下一步操作。具体用例见 [X02 和 X03](testing.md#concurrency)。
+
+**办理退出与恢复志愿**　[RecordExit](../database/070-record-exit.sql) 和 [CorrectAdmission](../database/099-admission-correction.sql) 在同一事务内调用 `RestoreInvalidatedWishes`。恢复时按每条失效志愿所属批次的审核期限和公布状态判断。即使课题已提前停止接收新报名，只要仍在发布且符合恢复条件，原有志愿仍能恢复待审。恢复后需要教师重新审核。
 
 **提交报名 `SubmitApplication`**　从登录账号识别学生，按课题反查批次，检查 `Published`、未提前关闭 `ClosedAt IS NULL`、报名开关与数据库 UTC 时刻。若该生存在未公布的 `AfterReview` 有效录取则拒绝。全库检查是否已有 `Approved` 记录，检查同题历史，再联查本批次待审数执行 K01，按 `TopicCounts` 复算剩余名额。所有条件成立才插入 `Pending` 和可选 `PdfKey`，并写 `AuditLog`；数据库唯一键同时拦截重复报名。
 
-**审核通过 `ReviewApprove`**　从报名反查实际课题和学生。通过 `dbo.ReviewTarget` 验证本题指导关系、路由匹配、账号/会话/权限、审核时段、发布状态、待审版本、学生无有效录取以及本题通过数小于名额。先将目标改为 `Approved` 并写入审核人、审核时间和首次通过时间，再将同一学生除目标之外的**全部 `Pending`** 改为 `Invalidated`，填写关闭时间、触发编号和“已被其他课题录取”。最后写 `AuditLog`，不限制同一批次，不改已撤回、不通过或已失效记录。任何一步失败均由 `CATCH` 执行 `ROLLBACK TRANSACTION`。
+**审核通过 [ReviewApprove](../database/065-review-approve.sql)**　从报名反查实际课题和学生。通过 `dbo.ReviewTarget` 验证本题指导关系、路由匹配、账号/会话/权限、审核时段、发布状态、待审版本、学生无有效录取以及本题通过数小于名额。先将目标改为 `Approved` 并写入审核人、审核时间和首次通过时间，再将同一学生除目标之外的**全部 `Pending`** 改为 `Invalidated`，填写关闭时间、触发编号和“已被其他课题录取”。最后写 `AuditLog`，不限制同一批次，不改已撤回、不通过或已失效记录。任何一步失败均由 `CATCH` 执行 `ROLLBACK TRANSACTION`。
 
-**异常更正 `CorrectAdmission`**　管理员取得同一写锁后复核 `admission.correct`、确认标志、1–500 字理由、当前 `Approved` 状态和 RV。同一事务将目标改为 `Corrected`，保留 `ReviewedBy`、`ReviewedAt`、`ApprovedAt` 并恢复符合条件的志愿，并插入以 `ApplicationId` 唯一的 `AdmissionCorrection`。重复、过期或并发更正返回冲突，不重复释放名额；更正后学生可在报名期申请新课题。
+**异常更正 `CorrectAdmission`**　管理员取得同一写锁后复核 `admission.correct`、确认标志、1–500 字理由、当前 `Approved` 状态和 RV。同一事务将目标改为 `Corrected`，保留 `ReviewedBy`、`ReviewedAt`、`ApprovedAt`，恢复符合条件的志愿，并插入以 `ApplicationId` 唯一的 `AdmissionCorrection`。重复、过期或并发更正返回冲突，不重复释放名额；更正后学生可在报名期申请新课题。
 
 **为何不会有两个归属**　若两名教师同时通过同一学生的两份报名，先拿到锁的事务完成联动。另一个事务复查时目标已经失效。即使某个实现分支遗漏预查，有效录取唯一索引仍拒绝同时存在两条有效录取。若同时有新报名，先提交的记录被联动关闭，后提交的请求因已有有效录取被拒。
 
-### 7.3　R7 与其他写入路径
+### 7.3　名额控制与其他写入操作
 
 |操作|同一协议内的检查与更新|冲突结果|
 |---|---|---|
 |提交或通过|分别在各自事务内重算 `TopicCounts` 中该题 `State = 'Approved'` 的人数 a，只允许 `a < Quota` 时执行|两人争最后一席只成功一人。先提交的待审不占位，满额之后的新提交或通过失败|
 |编辑、撤回、提前关闭课题|检查主指导、Published、RV 和当前通过数 `a = 0`（关闭报名不要求无人录取）。编辑校验正整数名额和专业；撤回写撤回人、时间、原因，将本题 Pending 转失效、Waiting 邀请转已取消；提前关闭只写 `ClosedAt/ClosedBy`|先录取则编辑和撤回失败。先撤回则审核和接受邀请失败。提前关闭后新报名失败，原待审仍可审核；先改额则按新额复算|
-|办理退出 `RecordExit`|复核本题关系、`Approved`、RV、确认标志和非空理由，改为 `Exited`，保留 `ApprovedAt`，写 `AuditLog`|第二次办理返回冲突。可用名额只增加一次，重新受理还须检查报名窗口|
+|办理退出 `RecordExit`|复核本题关系、`Approved`、RV、确认标志和非空理由，改为 `Exited`，保留 `ApprovedAt`，恢复符合条件的志愿并写入 `AuditLog`|第二次办理返回冲突。可用名额只增加一次，重新受理还须检查报名窗口|
 |异常更正 `CorrectAdmission`|复核 `admission.correct`、`Approved`、RV、确认和理由；同事务写 `Corrected` 与唯一 `AdmissionCorrection`，保留通过时间|重复或并发更正只释放一次名额；恢复符合条件的志愿，不自动录取候补|
 |学生撤回、待审修改、审核不通过|锁内核对本人或本题指导关系、原状态和 RV。待审修改限报名窗内，不通过另查审核窗口；均从 `Pending` 单向处理|撤回与通过互斥。审核失败不擅自修改状态|
 |邀请、响应、联指退出/移除、主指导移交|创建时核对主指导和候选资格；响应核对被邀人、Waiting、RV 和已发布；联指退出/移除与移交核对当前关系、双方 RV、教师资格，且要求课题仍为 `Published`|一条邀请只能有效响应一次。移交同事务结束接任者邀请、替换 LeadId、写 `LeadTransferHistory`，始终只有一名主指导。课题撤回后 `LeaveJoint`/`RemoveJoint` 对收件箱、旧页面和直接过程调用均拒绝，已接受关系保持不变|
@@ -603,43 +628,45 @@ stateDiagram-v2
 
 Web 层共享 `RowVersion` 把 16 位十六进制表单版本解析为 8 字节 `rowversion`（报名表单的 8 字节 Base64 绑定保持原语义），`ApplicationHttpStatus` 统一把 `ApplicationFailure` 的无效输入、越权、业务冲突和不可用映射为 400/403/409/503。
 
+<a id="routes"></a>
+
 ### 8.2　页面和 MVC 操作清单
 
 下表 `GET` 返回页面或局部视图，`POST` 执行单项变更。`{t}`、`{a}`、`{i}` 分别表示课题、报名、邀请编号，`{id}` 指所在模块主体编号。并列路径后缀各为独立动作。所有页面都按 §5 入口授权，只有登录页匿名可访问；根路径 `/` 重定向 `/workspace`。
 
-|页面|读取与变更路由|核心输入、显示与权限来源|
+|页面|读取与变更路由|输入、显示与操作限制|
 |---|---|---|
-|P01 登录与账号|GET/POST `/login`、`/account/password`，POST `/logout`，GET `/workspace`|按权限展示工作区，三点菜单提供改密和退出。改密需旧密码和两次新密码。A1，首次改密限制见 §5.3|
-|P02 用户管理|GET `/users`、`/users/new`，POST `/users`、`/users/{id}/disable`、`/users/{id}/enable`、`/users/{id}/reset`|按登录名、姓名、状态查找，显示总数、空态和每页 10/20/50 条。停用/启用成功 303 保留 `q`、`enabled`、`page`、`pageSize`。新增时填账号、姓名及所需学号和专业或工号。A2 分动作授权。批量导入流程见 §8.4|
-|P03 角色管理|GET `/roles`、`/roles/new`、`/roles/{id}/edit`、`/roles/{id}/permissions`，POST `/roles`、`/roles/{id}/edit`、`/roles/{id}/permissions`|角色名、启停状态、权限码集合和版本。A3、A5|
-|P04 用户授权|GET/POST `/users/{id}/roles`|展示用户和可选角色，保存角色编号集合和版本。A6|
-|P05 批次管理|GET `/batches`、`/batches/new`、`/batches/{id}/edit`，POST `/batches`、`/batches/{id}/edit`、`/batches/{id}/open`、`/batches/{id}/close`、`/batches/{id}/delete`|学年、两组北京时间起止时刻、L、可同时报名份数、开关、版本和空批次删除。默认强制审核开始不早于报名结束；历史冲突保留并逐行提示。保存、开关、删除成功 303 保留筛选分页。B1、S4、S6|
-|P06 课题列表|GET `/topics`|学年、专业、教师、关键词、状态和分页。关键词检索题名与简介，教师包含主指导及已接受联指。按 B4 范围返回|
-|P07 课题详情与提交|GET `/topics/{t}`，POST `/topics/{t}/applications`；GET `/applications/{a}/pdf`|五项发布信息、指导组、时间、人数和资格提示。C1 提交个人陈述及可选 PDF；B5、C1、S3|
-|P08 发布、编辑、撤回与关闭|GET `/topics/new`、`/topics/{t}/edit`、`/topics/{t}/publication`，POST `/topics`、`/topics/{t}/edit`、`/topics/{t}/withdraw`、`/topics/{t}/close`|发布选择批次并填写五项，编辑带版本，撤回传原因和确认，提前关闭只停止新报名。B2、B3、B6|
-|P09 我的报名|GET `/me/applications`，POST `/me/applications/{a}/statement`、`/me/applications/{a}/withdraw`|学年、课题、状态、提交时间、处理结果、原因和 PDF；开放期可修改待审陈述，待审可确认撤回。C2、C3、S3|
-|P10 本题报名与办理|GET `/topics/{t}/applications`，POST `/topics/{t}/applications/{a}/approve`、`…/reject`、`…/exit`|姓名、学号、专业、陈述、状态、提交时间、处理记录。提交版本，不通过可附理由，退出必须有理由和确认。C4、功能 D1、D2、E1、F5|
-|P11 我的毕设|GET `/me/result`|本人当前课题、主指导、所有已接受联指。无匹配和办理退出后分别显示对应提示。G1|
-|P12 联指管理|GET `/topics/{t}/invitations`、`/topics/{t}/candidates`，POST `/topics/{t}/invitations`、`/topics/{t}/invitations/{i}/transfer`、`…/remove`|工号或姓名搜索候选，显示总数、空态和 10/20/50 分页；邀请发送与移除成功 303 保留候选/进度页的搜索与分页。主指导可移除联指或向有效联指移交；撤回课题后旧页面移除请求被拒。F1、F4|
-|P13 收到的邀请|GET `/me/invitations`，POST `/me/invitations/{i}/accept`、`…/decline`、`…/leave`|本人邀请摘要、版本与联合指导退出动作；时间按北京时间显示。课题撤回后不再提供退出入口，直接调用也被拒。F2、F3，完成后重新读取指导范围|
-|P14 我指导的学生|GET `/me/advisees`|按学年、课题、本人指导身份、学号或姓名查当前已通过学生。每行显示主指导或联合指导。G2|
-|P15 异常录取更正|GET `/admissions`，POST `/admissions/{id}/correct`|管理员按状态检索当前录取、已更正与历史记录，显示总数、空态与分页；更正成功 303 保留筛选分页，时间标北京时间，二次确认并填写理由。D3|
-|P16 结果公布|GET `/results`，POST `/results/{id}/mode`、`/results/{id}/publish`|管理员按学年筛选并分页查看批次（默认 20，可选 10/20/50，总数、前后页、空态），设置 `Immediate/AfterReview` 并公布；成功 303 保留 `year/page/pageSize`，公布时间标北京时间。D4|
-|P17 权限点维护|GET `/permissions`、`/permissions/new`、`/permissions/{code}/edit`，POST `/permissions`、`/permissions/{code}/edit`|管理员维护权限码说明、启停和版本。A4|
-|P18 操作日志|GET `/audit-log`|管理员按操作者、时间、动作、对象类型和对象编号检索关键操作；支持总数、分页、空态和 `role="status"` 加载节点，时间按北京时间显示。A7|
-|P19 退出记录|GET `/exit-history`|管理员按课题、时间、办理人检索退出记录及理由；支持总数、分页、空态和 `role="status"` 加载节点，时间标北京时间。E2|
-|P20 我的收藏|GET `/me/favorites`，POST `/topics/{id}/favorite`、`/topics/{id}/unfavorite`|学生收藏已发布课题、取消收藏并查看个人清单。S5|
-|P21 全局统计与导出|GET `/statistics`、`/statistics/export`|管理员选择学年，按 `q` 搜索未匹配名单并分页（10/20/50、总数、前后页、空态），查看课题数、报名数、录取率与参与学生；导出按当前学年与 `q` 重新查询完整匹配集生成 XLSX。G3、G4|
+|P01 登录与账号|GET/POST `/login`、`/account/password`，POST `/logout`，GET `/workspace`|按权限展示工作区，三点菜单提供改密和退出。改密需旧密码和两次新密码。首次改密限制见 §5.3|
+|P02 用户管理|GET `/users`、`/users/new`，POST `/users`、`/users/{id}/disable`、`/users/{id}/enable`、`/users/{id}/reset`|按登录名、姓名、状态查找，显示总数、空态和每页 10/20/50 条。停用/启用成功 303 保留 `q`、`enabled`、`page`、`pageSize`。新增时填账号、姓名及所需学号和专业或工号。每个动作单独授权。批量导入流程见 §8.4|
+|P03 角色管理|GET `/roles`、`/roles/new`、`/roles/{id}/edit`、`/roles/{id}/permissions`，POST `/roles`、`/roles/{id}/edit`、`/roles/{id}/permissions`|角色名、启停状态、权限码集合和版本。|
+|P04 用户授权|GET/POST `/users/{id}/roles`|展示用户和可选角色，保存角色编号集合和版本。|
+|P05 批次管理|GET `/batches`、`/batches/new`、`/batches/{id}/edit`，POST `/batches`、`/batches/{id}/edit`、`/batches/{id}/open`、`/batches/{id}/close`、`/batches/{id}/delete`|学年、两组北京时间起止时刻、L、可同时报名份数、开关、版本和空批次删除。默认强制审核开始不早于报名结束；历史冲突保留并逐行提示。保存、开关、删除成功 303 保留筛选分页。|
+|P06 课题列表|GET `/topics`|学年、专业、教师、关键词、状态和分页。关键词检索题名与简介，教师包含主指导及已接受联指。按 §5.2 限定可见范围|
+|P07 课题详情与提交|GET `/topics/{t}`，POST `/topics/{t}/applications`；GET `/applications/{a}/pdf`|五项发布信息、指导组、时间、人数和资格提示。提交个人陈述及可选 PDF。|
+|P08 发布、编辑、撤回与关闭|GET `/topics/new`、`/topics/{t}/edit`、`/topics/{t}/publication`，POST `/topics`、`/topics/{t}/edit`、`/topics/{t}/withdraw`、`/topics/{t}/close`|发布选择批次并填写五项，编辑带版本，撤回传原因和确认，提前关闭只停止新报名。|
+|P09 我的报名|GET `/me/applications`，POST `/me/applications/{a}/statement`、`/me/applications/{a}/withdraw`|学年、课题、状态、提交时间、处理结果、原因和 PDF；开放期可修改待审陈述，待审可确认撤回。|
+|P10 本题报名与办理|GET `/topics/{t}/applications`，POST `/topics/{t}/applications/{a}/approve`、`…/reject`、`…/exit`|姓名、学号、专业、陈述、状态、提交时间、处理记录。提交版本，不通过可附理由，退出必须有理由和确认。|
+|P11 我的毕设|GET `/me/result`|本人当前课题、主指导、所有已接受联指。无匹配和办理退出后分别显示对应提示。|
+|P12 联指管理|GET `/topics/{t}/invitations`、`/topics/{t}/candidates`，POST `/topics/{t}/invitations`、`/topics/{t}/invitations/{i}/transfer`、`…/remove`|工号或姓名搜索候选，显示总数、空态和 10/20/50 分页；邀请发送与移除成功 303 保留候选/进度页的搜索与分页。主指导可移除联指或向有效联指移交；撤回课题后旧页面移除请求被拒。|
+|P13 收到的邀请|GET `/me/invitations`，POST `/me/invitations/{i}/accept`、`…/decline`、`…/leave`|本人邀请摘要、版本与联合指导退出动作；时间按北京时间显示。课题撤回后不再提供退出入口，直接调用也被拒。操作完成后重新读取指导范围|
+|P14 我指导的学生|GET `/me/advisees`|按学年、课题、本人指导身份、学号或姓名查当前已通过学生。每行显示主指导或联合指导。|
+|P15 异常录取更正|GET `/admissions`，POST `/admissions/{id}/correct`|管理员按状态检索当前录取、已更正与历史记录，显示总数、空态与分页；更正成功 303 保留筛选分页，时间标北京时间，二次确认并填写理由。|
+|P16 结果公布|GET `/results`，POST `/results/{id}/mode`、`/results/{id}/publish`|管理员按学年筛选并分页查看批次（默认 20，可选 10/20/50，总数、前后页、空态），设置 `Immediate/AfterReview` 并公布；成功 303 保留 `year/page/pageSize`，公布时间标北京时间。|
+|P17 权限点维护|GET `/permissions`、`/permissions/new`、`/permissions/{code}/edit`，POST `/permissions`、`/permissions/{code}/edit`|管理员维护权限码说明、启停和版本。|
+|P18 操作日志|GET `/audit-log`|管理员按操作者、时间、动作、对象类型和对象编号检索关键操作；支持总数、分页、空态和 `role="status"` 加载节点，时间按北京时间显示。|
+|P19 退出记录|GET `/exit-history`|管理员按课题、时间、办理人检索退出记录及理由；支持总数、分页、空态和 `role="status"` 加载节点，时间标北京时间。|
+|P20 我的收藏|GET `/me/favorites`，POST `/topics/{id}/favorite`、`/topics/{id}/unfavorite`|学生收藏已发布课题、取消收藏并查看个人清单。|
+|P21 全局统计与导出|GET `/statistics`、`/statistics/export`|管理员选择学年，按 `q` 搜索未匹配名单并分页（10/20/50、总数、前后页、空态），查看课题数、报名数、录取率与参与学生；导出按当前学年与 `q` 重新查询完整匹配集生成 XLSX。|
 |P22 个人补报|GET `/me/late-applications`，POST `/me/late-applications/{topicId}`|学生按截止时间查看最多五个课题，或从目录进入详情。本人可查看进度、驳回原因及正式报名入口。|
 |P23 补报审批|GET `/late-applications`，POST `/late-applications/{id}`|教务审批人核实原因，二次确认批准或填写原因驳回。待审批优先，时间相同时按编号倒序。两页的记录列表均固定每页 10 条。|
 
 **请求约定**　除 P22、P23 的固定分页外，列表支持 `q`、`page`、`pageSize` 和模块筛选项，`pageSize` 仅允许 10/20/50，按范围过滤后返回记录、总数和筛选回显。成功写入使用 303 跳转至相应 GET，保留经校验的筛选分页参数。所有 HTTP 响应全局设置 `Cache-Control: no-store`；表单标签使用 `label for` 与控件显式 `id`/`asp-for` 对应，界面时间固定为北京时间 `yyyy-MM-dd HH:mm` 并标明“北京时间”。禁止从用户输入绑定操作者、审核时间、状态、已通过数。未登录的页面请求跳转登录，未登录写请求返回 401，权限不足 403，表单或防伪校验失败 400，业务冲突 409，数据库暂时不可用 503。所有失败返回可读提示且不写入半成品。
 
-### 8.3　一条跨层数据流　联指通过报名
+### 8.3　联指审核通过报名的请求流程
 
 1. T02 在 P10 选择甲题 S01 的待审记录。浏览器 POST `/topics/41/applications/205/approve`，携带防伪令牌、`Confirmed=true` 和 16 位十六进制报名 `Version`；筛选参数放在查询串。41 与 205 是示例编号。
 2. 请求经过 HTTPS 门禁、Cookie 认证和 `CookieSessionEvents`。`[RequiresPermission("review.approve")]` 在入口要求当前有效权限，`AutoValidateAntiforgeryToken` 校验令牌；`RosterController.Approve` 检查 `confirmed`，从 `CookieSessionEvents.ReadKey(User)` 取得 `SessionKey(UserId, SessionVersion)`，浏览器不能传入操作者编号或人数。
-3. `RosterController.Approve` 把路径与 RV 交给 `SqlApplicationStore.ApproveAsync`。Infrastructure 用 `GraduationSqlConnection.ForCourseDatabase` 建立连接并只调用 `dbo.ReviewApprove`，参数为 `@UserId`、`@SessionVersion`、`@TopicId`、`@ApplicationId`、`@Version`。
+3. [RosterController.Approve](../src/Graduation.Web/Controllers/RosterController.cs#L32) 把路径与 RV 交给 [SqlApplicationStore.ApproveAsync](../src/Graduation.Infrastructure/Applications/SqlApplicationStore.cs#L177)。Infrastructure 建立数据库连接并只调用 `dbo.ReviewApprove`，参数为 `@UserId`、`@SessionVersion`、`@TopicId`、`@ApplicationId`、`@Version`。
 4. SQL 过程 `SET XACT_ABORT ON`，以 `READ COMMITTED` 开启事务，在任何业务读取前取得 `Graduation.Write.v1` 排他事务锁（超时 3000 ms，失败抛 51001）。随后 `dbo.ReviewTarget` 从报名反查真实课题、学生与批次，核对路径课题 41、账号启用、首次改密完成、会话版本、`review.approve`、`TopicScope`（主指导或已接受联指）、课题 `Published`、原状态 `Pending` 和 RV。
 5. 锁内以 `SYSUTCDATETIME()` 判定审核窗口，确认该生无 `Approved` 记录、`TopicCounts` 中通过数小于 `Quota`。然后更新 205 为 `Approved`，写 `ReviewedBy`、`ReviewedAt`、`ApprovedAt`；把该生其余所有 `Pending`（跨批次）改为 `Invalidated`，写 `OTHER_ACCEPTED`、固定文案和 `TriggerId=205`；最后写 `AuditLog` 的 `review.approve` 并 `COMMIT TRANSACTION`。
 6. 若权限/关系失败，`ReviewTarget` 不返回行并抛 51600；状态、版本、窗口、当前录取或名额条件失败分别抛 51601/51602/51504/51507。过程 `CATCH` 执行 `IF XACT_STATE() <> 0 ROLLBACK TRANSACTION` 后重抛，205 的通过、其他记录的失效、名额变化与审计行全部不提交。`SqlApplicationStore` 将 51500/51600/51700 映射 `Forbidden`，将 51501/51603/51701 映射 `Invalid`，其余业务冲突映射为 `ReviewClosed`/`Admitted`/`Full`/`Changed` 等状态，由 `RosterController.Failure` 返回 409；51001 锁超时、死锁或数据库不可用归为 `Unavailable`，返回 503。
@@ -659,15 +686,15 @@ Web 层共享 `RowVersion` 把 16 位十六进制表单版本解析为 8 字节 
 
 **写入与失败处理**　`UserImportController` 先逐人生成随机临时密码并计算加盐散列，再由 `SqlUserStore.ImportAsync` 开启外层事务，逐行调用现有 `dbo.UserCreate`。存储过程在写锁内复核操作人权限、角色和唯一性，写入 `Account`、`Teacher` 或 `Student`、`UserRole` 及 `AuditLog`。任一行冲突时整批回滚，提示首个冲突行。连接中断导致提交状态不明时，先查用户列表。无需新增表、权限点或数据库迁移。
 
-**密码交付**　新账号首次登录只能改密或退出。数据库只存密码散列，审计只记建号操作。成功页禁止缓存，提供本批临时密码表下载。管理员应私下逐人分发，随后安全删除文件。旧账号密码保持不变。
+**临时密码分发**　新账号首次登录只能改密或退出。数据库只存密码散列，审计只记建号操作。成功页禁止缓存，提供本批临时密码表下载。管理员应私下逐人分发，随后安全删除文件。旧账号密码保持不变。
 
 <a id="ui"></a>
 
 ## 9　界面设计规范
 
-官方第六节标题要求不少于 8 条，正文和评分表又称条数不限。本方案按较严口径执行，给出 **12 条**可抽查规范。实现使用 Razor 共享布局、CSS Grid/Flex 和少量原生脚本；页面布局不使用 `table`，业务数据表格使用 `table`，无 WebForms 控件皮肤或整页回发。
+页面使用 Razor 共享布局、CSS Grid、Flexbox 和少量原生 JavaScript。表格用于展示结构化业务数据。下表列出桌面和移动端的主要交互约定。
 
-|编号|可复现的界面与交互约定|抽查位置|
+|编号|界面与交互约定|适用页面|
 |---|---|---|
 |U01|宽度 ≥ 960 px 时工作区采用 84 px 顶栏与 232 px 深色左侧导航。侧栏展示系统名，当前项为紫底白字、黄绿色圆点、字重 600。顶栏显示北京时间日期、头像与姓名。悬停或点按三点菜单可查看修改密码和退出登录，按 Esc 收起。修改密码入口按权限显示|共享布局 `_Layout.cshtml`、`_Navigation.cshtml`、`site.css`、P05、P06|
 |U02|宽度 ≤ 959 px 时收起侧栏，以顶栏 `#menu` 菜单键切换展开。筛选项按可用宽度自动换行，宽表在容器内横向滚动，课题目录末列固定在右侧，按 Esc 可关闭菜单；详情返回保留原筛选条件、页码和学年|P06 → P07 → 返回，P10，390×844 窄屏复核|
@@ -707,201 +734,9 @@ S02      周宁      软件工程    待审核    [查看]        [不通过]
 
 - **公布前**　“我的报名”保留提交时间和个人陈述。对受公布限制的记录，按学生可见状态进行查询和筛选，处理时间和理由返回空值。工作区优先提示“本批次结果尚未公布”，“我的毕设”暂不显示课题和导师。涉及待公布录取的再次报名请求提示“结果尚未公布，暂不能再次报名”。
 - **公布后**　甲显示“已通过”，乙显示“失效”和“已被其他课题录取”。即时公布模式直接显示审核结果。学生主动撤回和教师撤题不属于审核结论，仍按实际状态展示。
-- **实现与验证**　状态文案见 [ApplicationList.States](../src/Graduation.Application/Applications/IApplicationStore.cs#L27)，学生可见状态和筛选见 [MyApplications](../database/050-applications.sql#L106)。[界面回归测试](../tests/Graduation.Tests/ResultReleaseHttpTests.cs#L221) 检查报名列表、毕设结果和再次报名反馈。
+- **实现与验证**　状态文案见 [ApplicationList.States](../src/Graduation.Application/Applications/IApplicationStore.cs#L27)，学生可见状态和筛选见 [MyApplications](../database/099-admission-correction.sql#L239)。[界面回归测试](../tests/Graduation.Tests/ResultReleaseHttpTests.cs#L221) 检查报名列表、毕设结果和再次报名反馈。
 
-<a id="quality"></a>
-
-## 10　非功能性需求与验证方法
-
-下列为 **7 类质量特性、8 条目标**。已执行项保留环境、数据量、实测值与证据；N05 和 N08 仍为人工待办，不写成通过。
-
-**N01 基准环境**　#25 已按用户授权调整为：Web 以 Release 构建运行在当前 Windows 主机，连接远端真实 SQL Server 2022 实例上的专用 `Graduation_Test` 库，不要求 Web 与 SQL Server 同机。测试期间独占负载数据，与开发和演示数据隔离。实测主机为 ROG Zephyrus G14 GA403UV（Ryzen 9 8945HS 8 核 16 线程、31.3 GiB 可用物理内存）、Windows 11 10.0.26300、SDK 10.0.401、ASP.NET Core 10.0.12；远端 SQL Server 为 `16.0.4335.5`，TCP 建连中位 31.796 ms。性能结果只适用于该实测拓扑。
-
-|编号与质量特性|判定标准|验证方法与证据|
-|---|---|---|
-|N01 性能效率|1,000 个课题、10,000 份报名、每页 20 条；10 个并发用户下目录首屏与筛选 P95 ≤ 2 秒、无 5xx；20 名不同学生 10 轮报名 P95 ≤ 3 秒、无 503|#25 最终 2540：目录 200 次 P95 311.2101 ms、全部 200；报名 200 次 P95 2531.1643 ms、全部 303、0 次 503，200 条均落库。|
-|N02 可靠性|X02–X04 每项 100 轮，双重通过、超额和重复报名为 0；X05 故障注入和锁超时无部分写入|#23 四组各 100 轮和 #28 race8533 续验均零违规；注入 SQL 547 与真实 3 秒锁超时均回滚且返回 503。|
-|N03 安全性|越权读写全部拒绝，泄露其他课题学生记录为 0，越权引发记录变化为 0|#24 与 #28 8532 跨题、错配路径、撤权、未接受邀请等请求均 403/400；前后数据库快照和 RV 摘要一致|
-|N04 安全性|同口令账号哈希不同；数据库账号表和运行日志无明文密码，部署配置存放在本机受限目录；登出、改密、重置、停用后旧票据被拒|#24/#28 双客户端真实票据重放、哈希抽查和日志检索通过；无令牌 POST 返回 400 且不改数据|
-|N05 易用性|5 名未接触系统的试用者中至少 4 人在 3 分钟内独立完成按专业找题、提交报名、查到待审状态|待实测。逐人记录从开始找题到看到待审状态的用时、是否接受帮助和完成结果，统计独立达标人数|
-|N06 可维护性|管理员仅通过页面在 5 分钟内创建“批次助理”、授予和收回权限，应用重启及代码修改次数均为 0|#24 单进程 15.04 秒完成 403→200→403；#28 两次实测 7.75 秒、4.66 秒，均无重启和改码|
-|N07 兼容性|Chrome、Edge 稳定版在 1366×768 和 1920×1080 完成 §1.2，页面级横向溢出为 0|#26 使用 Chrome for Testing 159.0.8154.107 与 Edge 159.0.4402.55，四组矩阵及 8430 补测共五组 140 个测点溢出均 0；另测 390×844 导航和表格内滚动|
-|N08 可移植性|具备约定 SDK 和数据库的第二台电脑上，从取得源码至新库登录并提交首份报名不超过 30 分钟|待实测。在第二台电脑按 README 部署新库，从取得源码开始计时，到首份报名入库时停止，记录总用时和失败步骤|
-
-**锁等待专项检查**　#25 初轮 2520 目录 P95 1275.7656 ms、报名 P95 3110.3435 ms，出现 20 次 503，未通过；诊断轮 2530 目录 P95 2625.9222 ms，定位目录重复聚合和页锁争用；最终 2540 仅优化 `CatalogTopics`/`TopicDiscovery` 的读取路径，未改统一写锁、事务和 3 秒阈值，目录 P95 降至 311.2101 ms，报名 P95 2531.1643 ms、0 次 503。各轮记录可通过第 11 节的历史验收链接查阅。
-
-<a id="tests"></a>
-
-## 11　测试与验收矩阵
-
-### 11.1　官方 22 个★项逐项验收
-
-只列官方必做。各行单独准备初始数据，引用 §13 的账号。成功用例核对页面和数据库，失败用例核对状态未变。页面对应路由见 §8.2，权限和字段见 §5–6。**最终结果：V01–V22 全部通过**；[#28 基线验收](https://github.com/minxuanbo/gradmatch/blob/5d6dc395b8e5c1105c77aea085418ab4ce0c13f3/doc/scratch/issues/28-baseline-acceptance.md) 记录了两阶段 TEST 实测、失败修复与复测，脱敏日志见 [release-sql.txt](https://github.com/minxuanbo/gradmatch/blob/5d6dc395b8e5c1105c77aea085418ab4ce0c13f3/doc/scratch/evidence/28/release-sql.txt)。#33–#50 的独立验收不计入官方 22 项，见 §12。
-
-|用例|官方功能|位置|操作与通过判据|
-|---|---|---|---|
-|V01|★ A1 认证|P01、Account|三个角色分别登录、刷新、改密和登出。新 Demo 使用初始密码登录时不能直接进入工作区。新密码拒绝 7 和 129 字符，接受 8 和 128 字符。改密后旧口令与旧会话失效|
-|V02|★ A2 用户管理|P02、Account、Student、Teacher|检索、分页、新建测试账号，校验重复账号或学号被拒。停用后无法使用，恢复并重置后临时密码须改密|
-|V03|★ A3 角色管理|P03、Role|新增、改名、停用并重新启用自建角色，原有三个角色可维护，重名拒绝|
-|V04|★ A5 角色授权|P03、RolePermission|为新角色只分配批次管理和本人改密，保存后数据库权限集合精确匹配，清除授权后失效|
-|V05|★ A6 用户授权|P04、UserRole|为账号增加第二角色，权限取并集。移除后权限收回，原角色仍可用。无权账号直接提交授权被拒|
-|V06|★ B1 批次管理|P05、Batch|配置学年、报名与审核时间、志愿数。重复学年、倒置时间、非正 L 均拒绝。手动关停后学生提交失败|
-|V07|★ B2 发布课题|P08、Topic、TopicMajor|逐一缺填五项以及传入 0、负数、小数名额均失败。有效提交后只有一个主指导且专业关联完整|
-|V08|★ B3 编辑与撤回课题|P08、Topic、Application|主指导在无人录取时编辑并撤回，查到人、时间、原因和待审失效结果。有录取时或联指尝试均拒绝|
-|V09|★ B4 课题列表与检索|P06、TopicScope|分别按专业、主指导或联指、关键词、状态过滤并组合检索。学生和管理员见目录，教师的列表和总数只含参与课题|
-|V10|★ B5 课题详情|P07、TopicCounts|在 §1.2 报名完成、通过 S01、办理退出三个时点，依次核对已报名人数 2、2、1 和剩余数 1、0、1。多专业与联指不能重复计数|
-|V11|★ C1 提交报名|P07、SubmitApplication|本人附陈述提交成功。空陈述、关窗、同题重报、超出 K01、满额、持有有效录取时再报全部失败|
-|V12|★ C2 撤回报名|P09、Application|学生撤回本人的待审记录，报名截止后仍可撤回。其他状态、他人记录、同题再次报名均拒绝|
-|V13|★ C3 我的报名|P09、Application|按状态查看本人各类历史记录、时间与原因，区分主动撤回与自动失效，不能查到别人的记录|
-|V14|★ C4 报名名单|P10、TopicScope|主指导与已接受联指能查看本题所有状态、学生姓名、学号、专业及陈述，其他教师被拒|
-|V15|★ D1 审核通过|P10、ReviewApprove|通过 S01，核对甲占用一个名额、乙失效和固定原因。审核期外、已满或目标非待审均拒绝|
-|V16|★ D2 审核不通过|P10、ReviewReject|分别留空和填写理由。本人能看到对应结果，保留审核人与时间，不占名额且不影响其他题|
-|V17|★ E1 办理退出|P10、RecordExit|学生端无入口，直接调用失败。教师未确认或理由为空失败，确认后记人、时间、理由，名额释放且不可重复退出|
-|V18|★ F1 邀请联合指导教师|P12、Invitation|按工号和姓名各查一次并发邀请，拒绝自邀、重复、非主指导操作。待响应者还不能管理课题|
-|V19|★ F2 接受与拒绝邀请|P13、Invitation|本人拒绝后不获权，另发邀请后本人接受才获权。第三人响应与重复响应均失败|
-|V20|★ F5 协同管理|P10、ReviewApprove、ReviewReject、RecordExit|T02 接受甲题邀请，分别对不同记录执行通过、不通过、办理退出。不能替主指导编辑或增派联指|
-|V21|★ G1 我的毕设|P11、Application、Invitation|S01 通过前无匹配，通过后只见甲及完整指导组，退出后显示已退出且无当前归属|
-|V22|★ G2 我指导的学生|P14、TopicScope|同一教师在不同课题分别任主指导和联指，核对身份标记和当前已通过学生，排除已退出者及无关课题|
-
-**V02 补充验收**　在独立 LocalDB 测试库用 Edge 下载模板并回传。先导入一名教师和一名学生，核对工号、学号前导零、专业、同名角色和首次改密，再验证 200 名学生的单批上限。两批共新增 202 个账号和 202 条建号日志。另一批第 3 行使用已有学号，系统指出行号并回滚第 2 行，账号、角色和日志均无残留。离线测试另覆盖权限撤销、预览篡改和空表。结果只适用于本机验证环境。
-
-### 11.2　边界、并发与故障用例
-
-并发测试在真实 SQL Server 测试库中执行。为每轮建立新数据，两条独立连接通过同步屏障同时出发，检查两端结果及最终数据。故障注入只在测试库执行，不保留生产调试入口。**最终结果：X01–X11 全部通过**；X02–X08 与 X11 的 100 轮续验和真实锁等待证据见 [rounds.jsonl](https://github.com/minxuanbo/gradmatch/blob/5d6dc395b8e5c1105c77aea085418ab4ce0c13f3/doc/scratch/evidence/28/race8533/rounds.jsonl)、[edges.jsonl](https://github.com/minxuanbo/gradmatch/blob/5d6dc395b8e5c1105c77aea085418ab4ce0c13f3/doc/scratch/evidence/28/race8533/edges.jsonl)、[ordered.jsonl](https://github.com/minxuanbo/gradmatch/blob/5d6dc395b8e5c1105c77aea085418ab4ce0c13f3/doc/scratch/evidence/28/race8533/ordered.jsonl)。
-
-|编号|前置和动作|预期、查库断言|
-|---|---|---|
-|X01 时间点|开关开启，分别在开始前、开始时、结束前、结束时判定报名及审核，另测开关关闭。用固定时刻做规则测试，再以接近服务器时钟的批次做集成测试|两窗边界均为拒绝、允许、允许、拒绝。开关关闭时即使在报名期也不能提交。排队至过期的请求拒绝|
-|X02 同生双审|S01 同报甲乙且都待审，T01 与乙的主指导同时通过|恰好一份 Approved，一份 Invalidated。失效原因和触发编号正确。全库该生当前 Approved 只有一条|
-|X03 最后一席|甲名额 1，S01、S02 均待审。主指导与联指各通过一人|一人通过，一人仍待审，余量 0。失败方 409，任何课题当前通过数均不超过名额|
-|X04 报名竞态|同生同题双击。另测 L=2 且已有 1 个待审，同时报两个新题|第一组仅 1 份记录。第二组仅新增 1 份，本批次待审总数 2。撤回后允许报另一题|
-|X05 原子回滚|测试库在关闭其他待审记录时注入可控数据库错误，再查询甲乙。另测锁持有超过 3 秒|甲乙仍为待审，没有通过时间、关闭原因或名额变化。锁超时请求返回 503 且没有业务写入|
-|X06 跨批次与退出|另批次也有同一学生待审，先通过甲，再并发办两次退出，最后尝试新学年报名|跨批次待审也失效。仅退出一次，ApprovedAt 保留，符合条件的志愿恢复待审核，新课题可在报名期申请。G1 无当前归属|
-|X07 满额与回退|预置已满且报名窗口开放的测试数据，先提交，再办理退出，换一名无历史的学生提交。另测退出时已截止|满额拒绝，退出后余量加一，开放期内新学生可报。已截止时只恢复余量，不重开窗口|
-|X08 邀请和主指导|并发接受与拒绝，同题重复邀请，撤回课题后再响应、退出或移除。对所有课题统计主指导|每次响应只成功一次。未接受者无权。撤回后待响应变已取消，已接受的 `LeaveJoint`/`RemoveJoint` 对旧页面与直接过程调用均拒绝且关系不变。每个课题始终有且仅有一位主指导|
-|X09 教师跨题|T03 非甲题指导，尝试访问甲详情、名单、候选、审核、退出。另把甲的报名号拼入自己课题路径|受保护对象统一 403，无学生信息，无越权写入。列表、分页总数、筛选选项和指导结果无甲的数据|
-|X10 身份和授权|学生直接提交教师退出动作，教师伪造主指导操作，待响应者直查名单。撤去审核权限后用已打开页面提交|全部拒绝。受保护页面不根据按钮状态判权。本人邀请摘要仍可按独立授权查看|
-|X11 状态竞争|分别并发执行撤回报名与通过、撤回课题与通过、改额与通过|前两组至多一个动作生效。改额先完成时后续按新额判断，通过先完成则不允许再改额。无撤回课题保留当前录取|
-|X12 成果复核|空库建表并装种子，按 §14 还原构建，抽查 3 条 U 规范，再逐一对照全部 U 和 N|#29 已保留空 Demo 部署、洁净包构建、真实首份报名和查库记录；#30 已核对实现、交付说明、证据索引与许可证。N05 和 N08 仍待实测，检测方法见 §10|
-
-验收记录每项填写用例编号、数据初态、操作账号、预期、实测、证据路径、通过或失败、修复后复测结果。必做项全部通过后再单独报告选做和补充结果。
-
-**验收记录与复核**
-
-原版的[测试数据与构建日志](https://github.com/minxuanbo/gradmatch/tree/5d6dc395b8e5c1105c77aea085418ab4ce0c13f3/doc/scratch/evidence)及[开发工单](https://github.com/minxuanbo/gradmatch/tree/5d6dc395b8e5c1105c77aea085418ab4ce0c13f3/doc/scratch/issues)保存在 Git 历史版本 `5d6dc39`。其中，#23 和 #28 记录并发与回滚，#24 记录授权，#25 记录性能，#26 记录浏览器验证，#29 记录构建和交付。
-
-原版性能测试的负载和环境见 §10。界面改版后的离线回归只验证所覆盖的功能，不能据此推断当前部署环境的响应时间。
-
-<a id="extras"></a>
-
-## 12　独立范围清单
-
-### 12.1　官方选做 10 项
-
-以下 10 项均已实现并通过各自工单验收，不计入官方 22 个★项。扩展权限点只在首次引导时授予内置角色，后续可由管理员调整；未授权用户看不到入口，直接请求也会被服务端拒绝。
-
-|功能|可选方案与边界|扩展验收点|
-|---|---|---|
-|A4 权限点维护（#40）|`Permission.Enabled`、`RV`、`PermissionList/PermissionSave`、`/permissions`；`dbo.EffectivePermission` 只返回启用角色与启用权限点|停用后授权立即失效；禁止停用最后一个可用 `permission.manage` 入口；说明变更不会凭空生成业务操作|
-|A7 操作日志（#41）|`AuditLog` 与 `/audit-log`，按操作者、时间、动作、对象类型和对象编号筛选；分页、空态及 `role="status"` 加载节点齐全，时间标北京时间。当前接入角色/账号、授权、报名提交撤回、审核、退出、课题编辑撤回等关键动作|查询不返回密码、陈述全文或令牌；所有写入 `AuditLog` 的过程均在取得统一 `Graduation.Write.v1` 排他锁（3000 ms 超时）后写审计，不声称未接审计的扩展动作也写统一日志|
-|B6 手动关闭报名（#42）|主指导通过 `CloseTopic` 写 `Topic.ClosedAt/ClosedBy`，仍保持 `Published`；页面 `/topics/{id}/close`|只阻止本题新提交，原待审仍可审核；不改变批次窗口、不批量失效|
-|功能 D3 撤销录取（#43）|管理员持 `admission.correct` 在 `/admissions` 将 `Approved` 改为 `Corrected`，同事务写唯一 `AdmissionCorrection`，保留原通过时间|释放 1 个名额且只能释放一次；恢复符合条件的志愿，不自动录取候补；真实 TEST 已验收|
-|功能 D4 结果发布（#44）|`Batch.ResultMode` 为 `Immediate`/`AfterReview`，管理员在 `/results` 按学年筛选并分页（10/20/50、总数、前后页、空态）设置并公布；写成功 303 保留 `year/page/pageSize`；未公布时学生读取投影虚拟状态 `Unpublished`|公布不改变审核事实和名额；未公布时隐藏结果、原因与派生统计，并阻止已有通过记录的学生继续报名；公布时间标北京时间；最终修订已在 TEST 通过 11 项公布验收|
-|E2 退出记录（#45）|管理员持 `exit.read` 查询 `/exit-history`，`dbo.ExitHistory` 按课题、时间、办理人筛选；支持总数、分页、空态与 `role="status"` 加载节点，时间标北京时间|只读展示退出理由与办理信息；普通教师仍只能办理本题退出；真实 TEST 与离线回归已通过，最终时间与无障碍表现的浏览器复检未重跑|
-|F3 退出联合指导（#46）|被邀教师通过 `/me/invitations/{id}/leave` 调用 `LeaveJoint`，仅将本人 `Accepted` 关系转 `Ended`；课题须仍为 `Published`|撤回课题后收件箱隐藏退出入口，旧页面与直接过程调用均拒绝且关系不变；保留 `SentAt`/`HandledAt` 与结束原因；退出后不能访问该题；主指导不能用此动作离任；最终修订已在 TEST 通过撤回拒绝验收|
-|F4 移除联指或移交主指导（#47、#48）|主指导通过 `RemoveJoint` 结束指定联指；通过 `TransferLead` 在同一事务结束接任者邀请、替换 `Topic.LeadId` 并写 `LeadTransferHistory`；移除要求课题仍为 `Published`|移除不改 `LeadId`；移交后旧主指导不自动转联指，始终只有一名非空主指导；旧页面双 RV 重验；最终修订已在 TEST 通过撤回后 `RemoveJoint` 拒绝，`107` 已部署并通过离线双脚本契约，最终 `--transfer-lead-sql` 真实夹具未重跑|
-|G3 全局统计（#49）|管理员持 `statistics.read` 在 `/statistics` 查看课题数、累计报名份数、当前录取人数、参与学生人数、录取率及未匹配名单；未匹配名单支持按学号/姓名/专业 `q` 搜索、总数、10/20/50 分页、前后页与空态|参与范围固定为启用、有 Student 资料且有效权限含 `application.mine` 的账号，各学年共用；汇总不随搜索变化；分母为零显示“—”；最终修订已在 TEST 核对搜索总数、分页和权限拒绝|
-|G4 名单导出（#50）|`/statistics/export` 重新读取当前会话、学年与 `q`，按完整匹配集（`pageSize = int.MaxValue`）复用 `GlobalStatistics` 未匹配名单生成 XLSX，仅含学号、姓名、专业三列|导出完整筛选集而非当前页；用户输入写入 OOXML `inlineStr`，不解释为公式，学号保留前导零；无新增第三方 Excel 库；最终修订已在 TEST 对照数据库逐行核对完整筛选导出|
-
-### 12.2　六组录音补充
-
-仅 S1–S6 来自综合版标记。以下 7 张票均已实现并完成各自工单验收，不改变官方评分归类。
-
-|补充|对应设计或后续增量|独立核对方法|
-|---|---|---|
-|S1 统一入口、动态菜单（#33）|共享布局 `_Navigation.cshtml` 按 `AccountSession.Permissions` 显示当前可用入口，服务端仍按 §5 独立授权|同一入口切换角色菜单变化；撤权后入口隐藏且旧页面直访被拒|
-|S2 同一教师发布多个课题（#34）|`Topic.LeadId` 无唯一限制，同一教师可主导多题|连续发布两题后，各自名额、名单与审核互不影响|
-|S3 待审修改与可选 PDF（#35、#36）|`EditApplicationStatement` 限本人、报名窗内、`Pending` 与 RV；`SubmitApplication` 可附可选 PDF，校验文件头/类型/大小，随机 `PdfKey` 存于站点静态目录外，`ReadApplicationPdf` 限本人或本题指导|无附件可提交，合法附件授权可读，越权/超限被拒；截止、已处理或旧版本不能修改；失败清理暂存文件|
-|S4 先报名后审核（#37）|默认强制，无绕过配置：`BatchSave`、重开校验与页面均要求 `ReviewStart >= RegEnd`；相等可无缝衔接，也允许留间隔；已存历史冲突只提示并保留原值，调整前不得重新开放报名|审核开始早于报名结束时新增、编辑和重开均失败；交界时不能新报但可以审核，待审学生仍可撤回；最终修订已在 TEST 通过 `ReviewOrderFixture.sql` 与批次 HTTP 复测|
-|S5 课题收藏（#38）|`Favorite(StudentId, TopicId, CreatedAt)` 联合主键，`AddFavorite/RemoveFavorite/MyFavorites`，入口 `/me/favorites`|重复收藏幂等，取消不影响报名，收藏不占志愿或名额；已撤回题只读显示|
-|S6 核心对象 MVC 维护（#39）|批次可新增、查改、开关和删除；`BatchDelete` 只允许关闭、无课题且无报名历史的空批次。课题只发布、编辑、撤回、提前关闭，报名只提交、修改、撤回|有关联的批次不可删除，不提供任意改状态或物理删除业务记录接口|
-
-<a id="seeds"></a>
-
-### 12.3　课堂追问扩展 · 个人补报
-
-[补报回归脚本](../tests/Graduation.Tests/Sql/LateApplicationFixture.sql) 在隔离的 `Graduation_Test` 验证 15 组场景。包括普通报名截止、审核未开始、曾经撤回、重复申请、越权与自审、期限变化、提前停止受理、驳回原因校验、隐藏余量、账号停用、已公布、驳回不入名单、重复审批和最终教师录取。测试用例逐组回滚。
-
-在独立 SQL Server 2025 LocalDB 上完成空库安装及升级复跑，均为 3 个角色、34 个权限点和 9 个种子账号。
-
-本地 Edge 另验证学生、教务、教师的完整流程，以及并发重复提交和重复批准。两个并发请求均只有一次写入成功，另一次返回 409。教师先录满最后一个名额时，教务的旧页面不能继续批准。该扩展单列，不改变原 V01–V22 的统计口径。
-
-## 13　种子数据和实施阶段
-
-### 13.1　交付 D2 初始化数据
-
-部署器 `Initialize-AuthDatabase.ps1` 在单事务内先核对 `ALLOW_SNAPSHOT_ISOLATION`，再取得 `Graduation.Write.v1` 写锁。基线顺序为 001、002、003、`Grant-AppPermissions.sql`、010、`Grant-RolePermissions.sql`、015、020、025、030、035、040、045、050、055、060、065、070、075、080、085；随后按文件名自动执行 `>=090` 的数字前缀扩展：090、091、092、093、096、097、098、099、101、102、103、104、105、106、107、108。按独立行 `GO` 分批，只对含有效 `@AppLogin` 的批次绑定应用登录；`900-demo-seed.sql` 仅在 Demo 最后执行，Test 不执行。测试库与正式配置隔离，种子使用稳定业务键定位，重复执行不重复建立账号或覆盖已修改密码。
-
-|登录名与显示名|角色与资料|用途|
-|---|---|---|
-|`admin` 系统管理员|管理员 1 人|批次、账号、角色、权限与扩展管理入口；查库另用数据库负责人身份|
-|`T01` 陈岚、`T02` 黄明、`T03` 许航|教师 3 人，工号与登录名相同|T01 现场发布甲，T02 接受甲联指邀请，T03 主导乙且无甲管理权|
-|`S01` 林晓、`S02` 周宁、`S03` 郑悦|学生 3 人，学号与登录名相同，软件工程|双报名、最后一席、主动撤回与退出|
-|`S04` 彭然、`S05` 吴晴|学生 2 人，学号与登录名相同，计算机科学与技术|审核不通过、检索和跨专业提醒|
-
-- **密码与权限**。`Initialize-AuthDatabase.ps1 -Interactive` 在仅当前用户可访问的临时目录生成连接配置，首次初始化空的 `Graduation_Demo` 时，9 个种子账号的临时密码均为 `123456`，首次登录全部强制改密。此公开口令仅供本地演示，不能用于正式部署。已有账号和密码不会随应用更新而改变。独立 `Graduation_Test` 的管理员初始密码为 `dotnetadmin`，其余账号为 `dotnetuser`。仅 Test 可用 `-ReadyTestAccounts`，除 `S05` 外跳过首次改密。种子建立 3 个角色、26 个基线权限点及角色关联，扩展脚本首次引导再增加 8 个权限点，总计 34 个权限点。
-- **批次**。示例学年 2026–2027，数据库存 2026，`WishLimit = 3`。以首次装载时刻 t 计，Demo 初始报名窗为 `t-1d` 至 `t+1d`、开关打开，审核窗为 `t+1d` 至 `t+3d`。批次时段可由管理员调整。
-- **课题**。Demo 预置乙“实验室预约数据分析”，T03 主指导，名额 2，面向软件工程与计算机科学与技术；丙“图书借阅趋势分析”，T02 主指导，名额 1，同样面向两个专业。甲“校园能耗可视化”不预置，留待 T01 现场发布，名额 1，面向软件工程。Demo 初始 0 报名、0 邀请。
-- **隔离场景**。测试库按用例额外建立已满、跨批次、拒绝、联指、并发和统计夹具；负载测试另建 1,000 题和 10,000 份报名，均只在 `Graduation_Test`。Demo 部署后通过只读查询核对快照隔离、角色权限、账号、批次、课题和两项唯一筛选索引。
-
-### 13.2　第 13–16 周实施结果
-
-|阶段|已实施内容|结果|
-|---|---|---|
-|第 13 周|K01–K08、解决方案、数据库、Cookie 认证、RBAC0、批次、动态菜单与共享布局|#01–#09、#33、#40 完成；空库可建，三类身份与授权生效|
-|第 14 周|课题发布/检索/修改、报名、撤回、名单、审核、原子联动、锁协议与权限边界|#10–#15、#23、#24、#35–#39 完成；V06–V16 与并发、权限回归通过|
-|第 15 周|退出、邀请、协同管理、结果、双浏览器、性能与基线验收|#16–#26、#28 等开发工单完成；V01–V22、X01–X11、N01–N04/N06–N07 通过；N05 新用户试用待实测，见 §10|
-|第 16 周|洁净交付、文档/许可证核对、扩展真实库验收|#29、#30、#33–#50 等开发工单完成；X12 证据齐备。N08 换机部署待实测，见 §10|
-
-<a id="delivery"></a>
-
-## 14　技术要求、交付清单与运行说明
-
-### 14.1　T1–T6 对照
-
-|编号|方案位置|实施后验收证据|
-|---|---|---|
-|T1 技术栈|§1、§8 使用 C#、.NET 10、ASP.NET Core MVC 与 SQL Server|`Graduation.sln` 五项目目标框架、SDK 10.0.401、[Release 构建日志](https://github.com/minxuanbo/gradmatch/blob/5d6dc395b8e5c1105c77aea085418ab4ce0c13f3/doc/scratch/evidence/29/build-release.txt)、远端 SQL Server 16.0.4335.5，凭据未入库|
-|T2 认证|§5.3、§6.1、P01|V01/V02、N04；密码哈希、首登改密、Cookie、安全版本、旧票据失效、限流和无令牌拒绝均有实测|
-|T3 授权|§3.1、§5、§6.1|V03–V05、X09–X10；`EffectivePermission`、角色/权限点启停、最后维护入口保护、新角色授权与服务端拒绝|
-|T4 数据完整性|§6.2–6.3、§7|X02–X07、X11、N02；`UX_Application_CurrentApproval`、`UX_Invitation_Live`、统一写锁、RV、独立连接与查库快照|
-|T5 工程结构|§8.1、§8.3|`RosterController.Approve → SqlApplicationStore.ApproveAsync → dbo.ReviewApprove → ReviewTarget → COMMIT/ROLLBACK` 可逐层追踪|
-|T6 AI 使用|§14.3、[开发与依赖](../README.md#开发与依赖)|按模块列出 AI 参与范围、人工核验环节和可查证的测试记录|
-
-### 14.2　D1–D4 项目文件核对
-
-|交付物|实际交付内容|当前状态与核对|
-|---|---|---|
-|D1 源码|`Graduation.sln`、`src/` 四项目、`tests/` 一项目、五个 `packages.lock.json`、`third_party/`|原交付版完成锁定还原、Release 构建、无库测试、部署计划与发布。原交付版通过 43 项真实 Edge 浏览器验收|
-|D2 数据库脚本|`database/001`–`108` 共 35 个业务/扩展脚本、两个 Grant 脚本与 Demo 专用 `900-demo-seed.sql`；`Initialize-AuthDatabase.ps1`|#29 已在空 Demo 部署并验证 3 角色、26 基线权限点（当时扩展后 33，加入补报审批后共 34）、9 账号、2 预置课题、0 报名、0 邀请及两项筛选索引|
-|D3 运行说明|部署、连接/TLS、迁移顺序、初始账号与密码、测试与 Demo 恢复|本方案 §5、§10、§13–14 说明运行边界与部署流程；发布命令见[发布站点](deployment.md#发布站点)|
-|D4 设计文档|类图、状态机、权限矩阵、Chen E-R 图、业务约束、数据流、界面规范与非功能性需求|§2–10 描述设计和实现位置，§11 列出验收用例与证据|
-
-### 14.3　运行说明、AI 声明与许可证
-
-**可复现说明**　整理后的根目录包含 `README.md`、完整源码、`Initialize-AuthDatabase.ps1`、`database/`、`third_party/` 与 `doc/`。可按[部署指南](deployment.md)生成依赖 ASP.NET Core 10 运行时的发布站点。数据库部署顺序见 §13；演示库和测试库的种子账号区别见 §13.1 和 [默认账号](deployment.md#默认账号)。部署器为每个账号独立加盐，只将密码散列绑定给 SQL 脚本。运行环境与 TLS 要求见 §6、§10、§13；连接配置只从环境变量或本机受限 JSON 读取。
-
-**AI 参与与人工修改声明**
-
-> OpenAI Codex 在用户指导下参与需求整理、工单拆分、架构与数据库设计、MVC 页面、SQL 过程、测试、部署器和交付文档。实现跨越多个独立代理上下文与工作树，按工单提交、合并并由数据库验收代理在获准的 `Graduation_Test` 执行指定夹具；用户负责需求口径、授权范围、数据库接入与最终验收判断。
->
-> 人工参与可核实为：确认 K01/K02 与各扩展口径；授权同一远端实例上的三个隔离库；将 #25 同机要求调整为“本机 Release Web + 远端 Test”；决定保留 HTTPS 与数据库强制加密；由数据库负责人执行部署/查库并反馈脱敏结果。现有记录没有把人工手改代码与人工审查分开计量，因此本文档不虚构人工改码行数或具体文件改动；提交者仍需理解并能在答辩中解释所提交代码与设计取舍。
-
-**外部组件与许可证**　按最终五个 `packages.lock.json` 逐包核对，共有 17 个 NuGet 包：直接依赖 `Microsoft.Data.SqlClient 8.0.0`（MIT，附 NOTICE）、`Microsoft.Bcl.Cryptography 10.0.16`（MIT，用于覆盖 SqlClient 传递版本 10.0.15 的安全修复），以及 15 个传递依赖。16 个包采用 MIT；`Microsoft.Data.SqlClient.SNI.runtime 8.0.0` 使用微软软件许可条款，仅允许随应用分发目标代码，不得作为独立产品分发或移除声明，须保留其 `LICENSE.txt` 与 `Microsoft.Data.SqlClient/8.0.0/NOTICE.txt`。完整上游地址、精确版本、原始文件链接与 SHA-256 见 [third_party/README.md](../third_party/README.md)。
-
-项目没有复制第三方源码，没有外部前端库或第三方 Excel 库；#50 的 XLSX 由 .NET 共享框架 `System.IO.Compression` 与 `System.Xml.Linq` 生成。ASP.NET Core 与 .NET 10 共享框架由目标机器安装，不在 NuGet 锁文件内分发。
-
-**技术核对资料**　下列为实现时可直接对照的官方文档，业务规则以课程原文为准。
+## 技术参考
 
 - SQL Server 应用锁的所有者、返回值和释放时机见 [Microsoft Learn · sp_getapplock](https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp-getapplock-transact-sql?view=sql-server-ver16)。
 - 筛选索引谓词与会话选项见 [Microsoft Learn · CREATE INDEX](https://learn.microsoft.com/sql/t-sql/statements/create-index-transact-sql?view=sql-server-ver16)。

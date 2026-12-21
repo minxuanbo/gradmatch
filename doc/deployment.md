@@ -1,6 +1,6 @@
 # GradMatch 本地部署与测试
 
-[返回项目首页](../README.md) · [首次建库](#首次建库) · [升级旧库](#升级旧库) · [默认账号](#默认账号) · [验证](#验证)
+[文档首页](README.md) · [首次建库](#首次建库) · [升级旧库](#升级旧库) · [默认账号](#默认账号) · [验证](#验证) · [业务回归用例](testing.md)
 
 [部署工具](../tests/Graduation.Tests/AuthDatabaseDeployment.cs)只接受 `Graduation_Demo` 和 `Graduation_Test`。前者含示例课题，后者用于隔离测试。交互模式会创建使用公开初始密码的账号，请将站点限制在本机，避免使用真实师生数据。
 
