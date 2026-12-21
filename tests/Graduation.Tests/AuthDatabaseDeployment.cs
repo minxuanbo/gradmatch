@@ -66,7 +66,7 @@ internal static class AuthDatabaseDeployment
             throw new InvalidOperationException("部署和应用必须匹配同一作业库。预完成改密仅允许用于 Graduation_Test。");
 
         // Upgrade the complete 8eda4ae schema without replaying account, grant or demo seeds.
-        string[] rules = ["020", "040", "065", "070", "080", "091", "098", "099"];
+        string[] rules = ["020", "040", "065", "070", "080", "091", "098", "099", "108"];
         var scripts = Plan(directory, app.InitialCatalog)
             .Where(s => !upgradeRules || rules.Contains(s.Name.Split('-')[0])).ToArray();
         if (upgradeRules && !scripts.Select(s => s.Name.Split('-')[0]).SequenceEqual(rules))

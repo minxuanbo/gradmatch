@@ -1,0 +1,181 @@
+@using Graduation.Application.Applications
+@using Graduation.Application.Authentication
+@using Graduation.Web.Models
+@model LatePage
+@{
+    var permissions = Context.Features.Get<AccountSession>()!.Permissions;
+    var path = Model.Manage ? "/late-applications" : "/me/late-applications";
+    var issue = ViewData["Issue"] as LateIssue? ?? Model.Target?.Issue ?? LateIssue.None;
+    string Explain(LateIssue code) => code switch
+    {
+        LateIssue.Window => "仅在报名截止后、审核期间且结果未公布时受理补报。",
+        LateIssue.Topic => "该课题已停止受理或不可用，请查看课题目录。",
+        LateIssue.AlreadyApplied => "本学年已有报名记录，个人补报仅面向错过整轮报名的学生。",
+        LateIssue.Ineligible => "当前不符合补报条件。若结果尚未公布，请以统一公布为准。",
+        LateIssue.Full => "该课题名额已满，无法补报。",
+        LateIssue.Duplicate => "本学年已提交过补报申请，请查看下方记录。",
+        LateIssue.Self => "不能审批自己的补报申请，请由其他教务人员处理。",
+        LateIssue.Invalid when Model.Manage => "请确认操作。驳回时需填写 1 至 500 字的原因。",
+        LateIssue.Invalid => "请填写补报原因和个人陈述，并确认提交。",
+        LateIssue.Changed => "其他人已处理或记录已变更，请核对最新状态。",
+        _ => "暂时无法完成操作，请刷新核对后再试。"
+    };
+}
+<link rel="stylesheet" href="~/css/topics.css" asp-append-version="true">
+<link rel="stylesheet" href="~/css/applications.css" asp-append-version="true">
+<section class="topic-panel">
+    <h1>@(Model.Manage ? "补报审批" : "个人补报")</h1>
+    @if (TempData["LateMessage"] is string message)
+    {
+        <p role="status">@message</p>
+    }
+    @if (issue != LateIssue.None)
+    {
+        <p role="alert" class="field-error">@Explain(issue)</p>
+    }
+    @if (Model.Manage)
+    {
+        <p>请核实漏报原因。批准后生成一份待审核报名，由指导教师决定是否录取。申请不预留名额，到期自动失效。</p>
+    }
+    else
+    {
+        <p>仅限本学年从未报名的同学，每学年可申请一次。补报不预留名额，教务批准后仍须等待导师审核。</p>
+        @if (Model.Target is { Issue: LateIssue.None } topic)
+        {
+            <article class="application">
+                <h2>@topic.Title</h2>
+                <p>@topic.Year–@(topic.Year + 1) 学年 · @topic.Lead · 审批截止 @BeijingTime.Format(topic.Deadline)（北京时间）</p>
+                <form method="post" action="/me/late-applications/@topic.Id" asp-antiforgery="true"
+                      data-confirm="确认补报《@topic.Title》？本学年仅可申请一次，提交后不能更换课题。">
+                    <div class="field">
+                        <label for="reason">补报原因（仅供教务审批）</label>
+                        <textarea name="reason" id="reason" maxlength="500" rows="3" required
+                                  placeholder="请简述错过报名的原因，无需提供身份证号等敏感信息。">@ViewData["Reason"]</textarea>
+                    </div>
+                    <div class="field">
+                        <label for="statement">个人陈述（批准后提交给指导教师）</label>
+                        <textarea name="statement" id="statement" maxlength="2000" rows="5" required
+                                  placeholder="请说明选题意向、相关经验和计划。">@ViewData["Statement"]</textarea>
+                    </div>
+                    <div class="topic-actions">
+                        <button class="publish" type="submit">提交补报申请</button>
+                        <a href="/topics/@topic.Id">返回课题详情</a>
+                    </div>
+                </form>
+            </article>
+        }
+        else if (Model.Suggestions.Count > 0)
+        {
+            <article class="application">
+                <h2>审核期内的课题</h2>
+                <p>按审批截止时间列出最多五项。统一公布前，实际余量由教务核验。</p>
+                @foreach (var option in Model.Suggestions)
+                {
+                    <div class="late-option">
+                        <div><strong>@option.Title</strong>
+                            <small>@option.Year–@(option.Year + 1) 学年 · @option.Lead · @BeijingTime.Format(option.Deadline) 截止（北京时间）</small>
+                        </div>
+                        <div class="topic-actions">
+                            <a href="/topics/@option.Id">详情</a>
+                            <a class="button" href="/me/late-applications?topicId=@option.Id">申请补报</a>
+                        </div>
+                    </div>
+                }
+                <a href="/topics">查看全部课题</a>
+            </article>
+        }
+        else if (permissions.Contains("topic.catalog") && Model.Total == 0 && issue == LateIssue.None)
+        {
+            <p>当前没有可申请补报的课题。补报只在报名截止后、审核期间开放。</p>
+            <a href="/topics">查看课题目录</a>
+        }
+    }
+    @if (Model.Rows.Count == 0 && Model.Target is null && (Model.Manage || Model.Page > 1))
+    {
+        <p class="empty">@(Model.Total == 0 ? "暂无补报申请" : "本页暂无记录")</p>
+    }
+    @foreach (var row in Model.Rows)
+    {
+        var (label, style) = row.State switch
+        {
+            "Waiting" => ("待教务审批", "Pending"),
+            "Accepted" => ("补报已批准", "Approved"),
+            "Declined" => ("已驳回", "Invalidated"),
+            _ => ("已过期", "Invalidated")
+        };
+        <article class="application">
+            <h2>@row.Title <span class="@style">@label</span></h2>
+            <p>@row.Year–@(row.Year + 1) 学年 · @row.Student（@row.StudentNo）· @BeijingTime.Format(row.RequestedAt) 申请</p>
+            @if (row.State == "Waiting")
+            {
+                <p>审批截止 @BeijingTime.Format(row.Deadline)（北京时间）</p>
+            }
+            @if (row.DecidedAt is DateTime decidedAt)
+            {
+                <p>教务处理时间 @BeijingTime.Format(decidedAt)（北京时间）</p>
+            }
+            <dl>
+                <dt>补报原因</dt><dd>@row.Reason</dd>
+                <dt>个人陈述</dt><dd>@row.Statement</dd>
+                @if (row.Feedback is not null)
+                {
+                    <dt>驳回原因</dt><dd>@row.Feedback</dd>
+                }
+            </dl>
+            @if (row.State == "Accepted")
+            {
+                <p>已转入正常报名流程，录取结果以教师审核为准。</p>
+                @if (!Model.Manage && permissions.Contains("application.mine"))
+                {
+                    <a href="/me/applications?year=@row.Year">查看我的报名</a>
+                }
+            }
+            else if (row.State == "Expired")
+            {
+                <p>审批期限已过，未生成报名记录。如有疑问请联系教务。</p>
+            }
+            else if (Model.Manage && row.State == "Waiting")
+            {
+                @if (row.Issue != LateIssue.None)
+                {
+                    <p class="field-error">@Explain(row.Issue)</p>
+                }
+                <div class="late-actions">
+                @if (row.Issue == LateIssue.None)
+                {
+                    <form method="post" action="/late-applications/@row.Id?page=@Model.Page" asp-antiforgery="true"
+                          data-confirm="确认允许 @row.Student 补报《@row.Title》？批准后交给指导教师审核。">
+                        <input type="hidden" name="version" value="@Convert.ToBase64String(row.Version)">
+                        <input type="hidden" name="decision" value="accept">
+                        <button type="submit" class="approve">批准补报</button>
+                    </form>
+                }
+                @if (row.Issue != LateIssue.Self)
+                {
+                    <details class="late-decline">
+                        <summary>驳回申请</summary>
+                        <form method="post" action="/late-applications/@row.Id?page=@Model.Page" asp-antiforgery="true"
+                              data-confirm="确认驳回 @row.Student 的补报申请？学生将看到驳回原因。">
+                            <input type="hidden" name="version" value="@Convert.ToBase64String(row.Version)">
+                            <input type="hidden" name="decision" value="decline">
+                            <div class="field">
+                                <label for="feedback-@row.Id">驳回原因</label>
+                                <textarea id="feedback-@row.Id" name="feedback" rows="2" maxlength="500" required></textarea>
+                            </div>
+                            <button type="submit">确认驳回</button>
+                        </form>
+                    </details>
+                }
+                </div>
+            }
+        </article>
+    }
+    @if (Model.Total > 10 || Model.Page > 1)
+    {
+        <nav aria-label="补报分页">
+            <span>共 @Model.Total 条 · 第 @Model.Page 页</span>
+            @if (Model.Page > 1) { <a href="@path?page=@(Model.Page-1)">上一页</a> }
+            @if (Model.Page * 10L < Model.Total) { <a href="@path?page=@(Model.Page+1)">下一页</a> }
+        </nav>
+    }
+</section>

@@ -59,6 +59,7 @@ public static class Program
         });
 
         builder.Services.AddSingleton<IApplicationStore>(new SqlApplicationStore(sql));
+        builder.Services.AddSingleton<ILateRequestStore>(new SqlLateRequestStore(sql));
         builder.Services.AddSingleton<IResultReleaseStore>(new SqlResultReleaseStore(sql));
         builder.Services.AddSingleton<IFavoriteStore>(new SqlFavoriteStore(sql));
         builder.Services.AddBatchManagement(sql);

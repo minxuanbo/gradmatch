@@ -3,4 +3,9 @@
 .application p { color: var(--muted); }
 .application > form { margin-top: 16px; }
 .application button { justify-self: start; }
+.late-option, .late-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.late-option { align-items: center; justify-content: space-between; border-top: 1px solid var(--border); padding: 16px 0; }
+.late-option small { display: block; margin-top: 6px; color: var(--muted); }
+.late-actions { align-items: start; }
+.late-decline[open] { flex-basis: 100%; }
 @media (max-width: 600px) { .application { padding: 12px; } }

@@ -3,6 +3,10 @@
     var topic = Model.Topic;
     var permissions = Context.Features.Get<Graduation.Application.Authentication.AccountSession>()!.Permissions;
     var canApply = topic.Status == "可报名" && Model.Restriction is null && permissions.Contains("application.submit");
+    var now = DateTime.UtcNow;
+    var canRequest = permissions.Contains("application.submit") && Model.Restriction is null && Model.WithdrawnAt is null
+        && Model.ClosedAt is null && topic.Remaining > 0 && now >= Model.RegEnd
+        && now >= Model.ReviewStart && now < Model.ReviewEnd;
 }
 <link rel="stylesheet" href="~/css/topics.css">
 <link rel="stylesheet" href="~/css/discovery.css" asp-append-version="true">
@@ -53,6 +57,10 @@
         <script src="~/js/apply.js" defer></script>
     }
     <div class="topic-actions detail-actions">
+        @if (canRequest)
+        {
+            <a href="/me/late-applications?topicId=@topic.Id"><svg class="icon" aria-hidden="true"><use href="/icons.svg#calendar"/></svg>申请个人补报</a>
+        }
         @if (canApply)
         {
             <button type="submit" form="apply"><svg class="icon" aria-hidden="true"><use href="/icons.svg#send"/></svg>提交报名</button>

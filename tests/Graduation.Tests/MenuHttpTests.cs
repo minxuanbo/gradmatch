@@ -21,7 +21,8 @@ internal static class MenuHttpTests
         var address = new UriBuilder(app.Urls.Single()) { Host = "localhost" }.Uri;
 
         using var student = await SignInAsync(address, "student", accounts.Password);
-        await MenuAsync(student, "/workspace", "/topics", "/me/applications", "/me/favorites", "/me/result");
+        await MenuAsync(student, "/workspace", "/topics", "/me/applications", "/me/late-applications", "/me/favorites", "/me/result");
+        await ExpectGetAsync(student, "/late-applications", HttpStatusCode.Forbidden);
         using (var request = new HttpRequestMessage(HttpMethod.Get, "/roles"))
         {
             request.Headers.Accept.ParseAdd("text/html");
@@ -47,8 +48,12 @@ internal static class MenuHttpTests
         }
         Console.WriteLine("PASS 浏览器 403、400、404 错误提示及恢复入口");
         using var admin = await SignInAsync(address, "admin", accounts.Password);
-        await MenuAsync(admin, "/workspace", "/users", "/roles", "/batches", "/topics", "/exit-history");
+        await MenuAsync(admin, "/workspace", "/users", "/roles", "/batches", "/topics", "/exit-history", "/late-applications");
+        await ExpectGetAsync(admin, "/me/late-applications", HttpStatusCode.Forbidden);
         using var teacher = await SignInAsync(address, "teacher", accounts.Password);
+        await ExpectGetAsync(teacher, "/late-applications", HttpStatusCode.Forbidden);
+        await ExpectGetAsync(teacher, "/me/late-applications", HttpStatusCode.Forbidden);
+        Console.WriteLine("PASS 个人补报与教务审批的权限隔离");
         string[] teaching = ["/workspace", "/topics", "/topics/new", "/me/invitations", "/me/advisees"];
         await MenuAsync(teacher, teaching);
         Console.WriteLine("PASS #33 三类账号经 /login 进入 /workspace，主导航分别匹配当前权限");
@@ -84,8 +89,8 @@ internal static class MenuHttpTests
         {
             HashSet<string>? permissions = key switch
             {
-                (1, 1) => ["account.self", "topic.catalog", "application.mine", "favorite.manage", "result.mine"],
-                (2, 1) => ["account.self", "user.read", "user.create", "role.manage", "role.grant", "batch.manage", "topic.catalog", "exit.read", .. ExtraPermissions],
+                (1, 1) => ["account.self", "topic.catalog", "application.mine", "application.submit", "favorite.manage", "result.mine"],
+                (2, 1) => ["account.self", "user.read", "user.create", "role.manage", "role.grant", "batch.manage", "topic.catalog", "exit.read", "late.review", .. ExtraPermissions],
 
                 (3, 1) => ["account.self", "topic.participating", "topic.publish", "invite.respond", "result.advisees", .. ExtraPermissions],
                 _ => null
