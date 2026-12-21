@@ -33,6 +33,7 @@ public sealed record RequestError(int Status, string Message)
             404 => "页面不存在，或对应的记录已被删除。",
             405 => "当前操作不支持此访问方式，请从工作区重新进入。",
             409 => "记录已发生变化，请重新查看最新状态。",
+            413 when context.Request.Path.StartsWithSegments("/users/import") => "请上传不超过 1 MB 的 .xlsx 文件。",
             413 => "上传内容过大，请选择不超过 5 MB 的 PDF 文件。",
             429 => "操作过于频繁，请稍后再试。",
             500 => "暂时无法处理请求，请稍后重试。",

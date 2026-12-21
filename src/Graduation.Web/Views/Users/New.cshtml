@@ -1,8 +1,15 @@
+@using Graduation.Application.Authentication
 @model Graduation.Web.Models.UserForm
 @{ var options = Model.Options!; }
 <link rel="stylesheet" href="~/css/users.css" asp-append-version="true">
 <section class="login-panel user-editor">
-    <h1>新建用户</h1>
+    <div class="summary">
+        <h1>新建用户</h1>
+        @if (Context.Features.Get<AccountSession>()!.Permissions.Contains("user.grant"))
+        {
+            <a href="/users/import">批量导入</a>
+        }
+    </div>
     <form method="post" asp-action="Create">
         <div class="field">
             <label asp-for="Login">登录名 <span>*</span></label>

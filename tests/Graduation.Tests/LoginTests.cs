@@ -385,6 +385,7 @@ ReviewContractTests.OfflineContracts();
 await ReviewContractTests.DemoPasswordAsync();
 await ReviewContractTests.AuthenticationAsync();
 await ReviewContractTests.FilteredRedirectsAsync();
+await ReviewContractTests.UserImportAsync();
 await ResultReleaseHttpTests.OfflineAsync();
 await ResultReleaseHttpTests.OfflineDisplaysAsync();
 await StatisticsHttpTests.AnonymousRequiresLoginAsync(client);

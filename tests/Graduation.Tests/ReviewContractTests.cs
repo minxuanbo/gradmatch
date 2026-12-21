@@ -13,7 +13,7 @@ using Microsoft.Extensions.Logging;
 using static AuthHttpClient;
 using WebProgram = Graduation.Web.Program;
 
-internal static class ReviewContractTests
+internal static partial class ReviewContractTests
 {
     public static void OfflineContracts()
     {
@@ -412,8 +412,16 @@ internal static class ReviewContractTests
         }
         public Task<UserRoles> RolesAsync(SessionKey actor, long id, CancellationToken ct) => throw new NotSupportedException();
         public Task SaveRolesAsync(SessionKey actor, long id, byte[] version, long[] roleIds, CancellationToken ct) => throw new NotSupportedException();
-        public Task<UserOptions> OptionsAsync(SessionKey actor, CancellationToken ct) => throw new NotSupportedException();
+        public UserOptions Options { get; } = new([new(5, "软件工程")], [new(2, "教师"), new(3, "学生")]);
+        public List<ImportAccount> Imported { get; } = [];
+        public Task<UserOptions> OptionsAsync(SessionKey actor, CancellationToken ct) => Task.FromResult(Options);
         public Task CreateAsync(SessionKey actor, NewUser user, string hash, CancellationToken ct) => throw new NotSupportedException();
+        public Task ImportAsync(SessionKey actor, IReadOnlyList<ImportAccount> accounts, CancellationToken ct)
+        {
+            if (Imported.Count != 0) throw new UserOperationException(UserFailure.Login, accounts[0].Row);
+            Imported.AddRange(accounts);
+            return Task.CompletedTask;
+        }
         public Task<UserPage> ListAsync(SessionKey actor, string search, bool? enabled, int page, int pageSize,
             CancellationToken ct) => Task.FromResult(new UserPage(2, page, pageSize, search, enabled,
                 [

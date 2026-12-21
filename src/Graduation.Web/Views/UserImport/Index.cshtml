@@ -1,0 +1,89 @@
+@using Graduation.Application.Authentication
+@using Graduation.Application.Users
+@using Graduation.Web.Models
+@model Graduation.Web.Controllers.ImportPage
+@{
+    bool canRead = Context.Features.Get<AccountSession>()!.Permissions.Contains("user.read");
+    var students = Model.Users?.Count(x => x.Line.Identity == "学生") ?? 0;
+    var teachers = (Model.Users?.Count ?? 0) - students;
+}
+<link rel="stylesheet" href="~/css/users.css" asp-append-version="true">
+<section class="login-panel import-users" aria-labelledby="import-title">
+    <div class="summary">
+        <h1 id="import-title">批量导入用户</h1>
+        <a href="@(canRead ? "/users" : "/workspace")">@(canRead ? "返回用户管理" : "返回工作区")</a>
+    </div>
+    @if (Model.PasswordFile != null)
+    {
+        <p role="status">已创建 @Model.Users!.Count 个账号，其中教师 @teachers 人、学生 @students 人。已分配对应角色。</p>
+        <h2>保存临时密码</h2>
+        <p>请在离开前下载。仅向本人发送各自的密码，首次登录必须改密。分发完毕后请安全删除文件。遗失时可在用户管理中重置密码。</p>
+        <div class="actions">
+            <a class="button" href="data:@(UserWorkbook.Mime);base64,@Model.PasswordFile" download="新用户临时密码.xlsx">下载临时密码表</a>
+            <a href="/users/import">继续导入</a>
+        </div>
+    }
+    else if (Model.Ticket != null)
+    {
+        <h2>核对导入名单</h2>
+        <p role="status">共 @Model.Users!.Count 人，其中教师 @teachers 人、学生 @students 人。当前尚未创建账号。</p>
+        <p>确认后将授予同名角色的全部权限。若登录名、学号或工号与已有账号冲突，整批取消。请在 15 分钟内确认。</p>
+        <div class="table-wrap" tabindex="0" aria-label="待导入用户">
+            <table>
+                <thead><tr><th>行号</th><th>身份 / 角色</th><th>登录名</th><th>姓名</th><th>学号</th><th>专业</th><th>工号</th></tr></thead>
+                <tbody>
+                @foreach (var item in Model.Users)
+                {
+                    var line = item.Line;
+                    <tr>
+                        <td>@line.Row</td><td><span class="tag">@line.Identity</span></td>
+                        <td>@line.Login</td><td>@line.Name</td>
+                        <td>@(line.StudentNo == "" ? "—" : line.StudentNo)</td>
+                        <td>@(line.Major == "" ? "—" : line.Major)</td>
+                        <td>@(line.EmployeeNo == "" ? "—" : line.EmployeeNo)</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+        <form method="post" asp-action="Confirm">
+            <input type="hidden" name="ticket" value="@Model.Ticket">
+            <div class="actions">
+                <button type="submit">确认导入 @Model.Users.Count 人</button>
+                <a href="/users/import">重新上传</a>
+            </div>
+        </form>
+    }
+    else
+    {
+        @if (Model.Errors != null)
+        {
+            <div class="validation-summary-errors" role="alert">
+                <strong>@(Context.Response.StatusCode == 503 ? "服务暂时不可用" : "导入未完成")</strong>
+                <ul>@foreach (var error in Model.Errors) { <li>@error</li> }</ul>
+            </div>
+        }
+        <div class="import-template">
+            <div>
+                <h2>1. 下载并填写模板</h2>
+                <p>同一份表格可同时填写教师和学生。每行一人，保留表头，编号按文本填写。</p>
+            </div>
+            <a href="/users/import/template" download>下载 Excel 模板</a>
+        </div>
+        <div class="import-rules">
+            <p><strong>教师</strong>填写登录名、姓名和工号，学号与专业留空。</p>
+            <p><strong>学生</strong>填写登录名、姓名和学号，从下拉列表选择专业，工号留空。</p>
+        </div>
+        <form method="post" enctype="multipart/form-data" asp-action="Preview">
+            <h2>2. 上传名单</h2>
+            <div class="field">
+                <label for="file">已填写的表格 <span>*</span></label>
+                <input type="file" name="file" id="file" accept=".xlsx" required aria-describedby="file-hint file-error">
+                <small id="file-hint">仅支持 .xlsx，最大 1 MB，每批最多 @UserImport.MaxRows 人。预览时不会创建账号。</small>
+                <span id="file-error" class="field-error" aria-live="polite"></span>
+            </div>
+            <div class="actions"><button type="submit">预览名单</button></div>
+        </form>
+        <script src="~/js/user-import.js" asp-append-version="true" defer></script>
+    }
+</section>

@@ -4,11 +4,24 @@ using System.Text.RegularExpressions;
 
 internal static class AuthHttpClient
 {
-    public static HttpClient Create(Uri address, bool useCookies = true) =>
-        new(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false, UseCookies = useCookies })
+    public static HttpClient Create(Uri address, bool useCookies = true)
+    {
+        var handler = new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false, UseCookies = useCookies };
+        // 测试机未全局信任开发证书时，仅对 localhost 精确匹配指定的证书。
+        if (address.Host == "localhost" &&
+            Environment.GetEnvironmentVariable("GRADUATION_TEST_CERT_SHA256") is { Length: 64 } pin)
         {
-            BaseAddress = address
-        };
+            handler.ServerCertificateCustomValidationCallback = (request, cert, chain, errors) =>
+                request.RequestUri?.Host == "localhost" && cert != null &&
+                cert.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256)
+                    .Equals(pin, StringComparison.OrdinalIgnoreCase) &&
+                (errors == System.Net.Security.SslPolicyErrors.None ||
+                 errors == System.Net.Security.SslPolicyErrors.RemoteCertificateChainErrors &&
+                 chain != null && chain.ChainStatus.All(s =>
+                    s.Status == System.Security.Cryptography.X509Certificates.X509ChainStatusFlags.UntrustedRoot));
+        }
+        return new HttpClient(handler) { BaseAddress = address };
+    }
 
     public static async Task<HttpResponseMessage> SignInAsync(HttpClient client, string account, string password, string? returnUrl = null)
     {

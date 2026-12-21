@@ -49,17 +49,43 @@ public sealed class SqlUserStore(string? configuration) : IUserStore
         }, ct);
 
     public Task CreateAsync(SessionKey actor, NewUser user, string hash, CancellationToken ct) =>
-        ExecuteAsync("dbo.UserCreate", actor, command =>
+        ExecuteAsync("dbo.UserCreate", actor, command => InsertAsync(command, user, hash, ct), ct);
+
+    public Task ImportAsync(SessionKey actor, IReadOnlyList<ImportAccount> accounts, CancellationToken ct) =>
+        ExecuteAsync("dbo.UserCreate", actor, async command =>
         {
-            command.Parameters.Add("@Login", SqlDbType.NVarChar, -1).Value = user.Login;
-            command.Parameters.Add("@DisplayName", SqlDbType.NVarChar, -1).Value = user.DisplayName;
-            command.Parameters.Add("@StudentNo", SqlDbType.NVarChar, -1).Value = (object?)user.StudentNo ?? DBNull.Value;
-            command.Parameters.Add("@MajorId", SqlDbType.BigInt).Value = (object?)user.MajorId ?? DBNull.Value;
-            command.Parameters.Add("@EmployeeNo", SqlDbType.NVarChar, -1).Value = (object?)user.EmployeeNo ?? DBNull.Value;
-            command.Parameters.Add("@RoleId", SqlDbType.BigInt).Value = (object?)user.RoleId ?? DBNull.Value;
-            command.Parameters.Add("@PasswordHash", SqlDbType.NVarChar, -1).Value = hash;
-            return command.ExecuteNonQueryAsync(ct);
+            // UserCreate 的内部 COMMIT 只减少嵌套层级。整批成功后才提交外层事务。
+            await using var transaction = (SqlTransaction)await command.Connection!.BeginTransactionAsync(ct);
+            command.Transaction = transaction;
+            var actorParameters = command.Parameters.Cast<SqlParameter>().ToArray();
+            foreach (var account in accounts)
+            {
+                try
+                {
+                    await InsertAsync(command, account.User, account.Hash, ct);
+                }
+                catch (SqlException error)
+                {
+                    throw new UserOperationException(MapFailure(error.Number), account.Row);
+                }
+                command.Parameters.Clear();
+                command.Parameters.AddRange(actorParameters);
+            }
+            await transaction.CommitAsync(ct);
+            return accounts.Count;
         }, ct);
+
+    private static Task<int> InsertAsync(SqlCommand command, NewUser user, string hash, CancellationToken ct)
+    {
+        command.Parameters.Add("@Login", SqlDbType.NVarChar, -1).Value = user.Login;
+        command.Parameters.Add("@DisplayName", SqlDbType.NVarChar, -1).Value = user.DisplayName;
+        command.Parameters.Add("@StudentNo", SqlDbType.NVarChar, -1).Value = (object?)user.StudentNo ?? DBNull.Value;
+        command.Parameters.Add("@MajorId", SqlDbType.BigInt).Value = (object?)user.MajorId ?? DBNull.Value;
+        command.Parameters.Add("@EmployeeNo", SqlDbType.NVarChar, -1).Value = (object?)user.EmployeeNo ?? DBNull.Value;
+        command.Parameters.Add("@RoleId", SqlDbType.BigInt).Value = (object?)user.RoleId ?? DBNull.Value;
+        command.Parameters.Add("@PasswordHash", SqlDbType.NVarChar, -1).Value = hash;
+        return command.ExecuteNonQueryAsync(ct);
+    }
 
     public Task<UserRoles> RolesAsync(SessionKey actor, long id, CancellationToken ct) =>
         ExecuteAsync("dbo.UserRoles", actor, async command =>
@@ -109,18 +135,20 @@ public sealed class SqlUserStore(string? configuration) : IUserStore
         }
         catch (SqlException error)
         {
-            throw new UserOperationException(error.Number switch
-            {
-                51070 => UserFailure.Forbidden,
-                51061 => UserFailure.Login,
-                51062 => UserFailure.Student,
-                51063 => UserFailure.Employee,
-                51064 => UserFailure.Stale,
-                51074 => UserFailure.LastGrant,
-                51065 => UserFailure.Role,
-                51060 => UserFailure.Invalid,
-                _ => UserFailure.Unavailable
-            });
+            throw new UserOperationException(MapFailure(error.Number));
         }
     }
+
+    private static UserFailure MapFailure(int number) => number switch
+    {
+        51070 => UserFailure.Forbidden,
+        51061 => UserFailure.Login,
+        51062 => UserFailure.Student,
+        51063 => UserFailure.Employee,
+        51064 => UserFailure.Stale,
+        51074 => UserFailure.LastGrant,
+        51065 => UserFailure.Role,
+        51060 => UserFailure.Invalid,
+        _ => UserFailure.Unavailable
+    };
 }
